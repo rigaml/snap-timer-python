@@ -6,7 +6,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import colorchooser, filedialog, font, ttk
 
-from .settings import ASSETS, NO_COLOR, POSITIONS, Settings, SettingsStore, color_hex, color_value
+from .settings import ASSETS, POSITIONS, Settings, SettingsStore, color_hex, color_value
 
 DISPLAY_BACKGROUND = "#eaf0f7"
 DISPLAY_FOREGROUND = "#16253d"
@@ -220,10 +220,10 @@ class Options(tk.Toplevel):
 
     def _reset_appearance(self) -> None:
         self._foreground = Settings.font_color
-        self._background = NO_COLOR
+        self._background = Settings.background_color
         self._font_name.set(Settings.font_name)
-        for flag in self._style_flags:
-            flag.set(False)
+        for index, flag in enumerate(self._style_flags):
+            flag.set(bool(Settings.font_style & (1 << index)))
         self._update_sample()
 
     def _draft(self) -> Settings:

@@ -31,7 +31,7 @@ class SettingsTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "snaptimer.ini"
             path.write_bytes(
-                b"[main]\r\nMinutes=9000\r\nSecondsMode=1\r\nAutoStart=bad\r\n"
+                b"[main]\r\nMinutes=9000\r\nSecondsMode=1\r\nAutoStart=bad\r\nShowElapsed=0\r\n"
                 b"[Placement]\r\nWinPosition=777\r\nWinLeft=-1500\r\n"
                 b"[Fonts]\r\nColor=8388608\r\n[Other]\r\nKeep=1\r\n"
             )

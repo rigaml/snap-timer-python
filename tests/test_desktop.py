@@ -28,7 +28,11 @@ class DesktopTests(unittest.TestCase):
         self.root = tk.Tk()
         self.app = SnapTimer(
             self.root,
-            Settings(duration=1, seconds_mode=True, minimize_to_tray=True),
+            Settings(
+                duration=1, seconds_mode=True, minimize_to_tray=True,
+                show_elapsed=False, auto_restart=False, message_enabled=True,
+                audio_file_enabled=False, music_enabled=False, loop_audio=False,
+            ),
             self.store,
         )
         self.addCleanup(self.app.close)

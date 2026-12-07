@@ -26,27 +26,27 @@ NO_COLOR = 0x1FFFFFFF
 @dataclass(frozen=True)
 class Settings:
     duration: int = 15
-    always_on_top: bool = False
+    always_on_top: bool = True
     minimize_to_tray: bool = False
     auto_start: bool = False
     hide_seconds: bool = False
-    show_elapsed: bool = False
+    show_elapsed: bool = True
     click_time: bool = True
     double_click_time: bool = True
-    auto_restart: bool = False
+    auto_restart: bool = True
     restart_fraction: str = "None"
-    loop_audio: bool = False
+    loop_audio: bool = True
     ticking: bool = False
     auto_save: bool = True
     seconds_mode: bool = False
 
     message: str = "Time's up"
-    message_enabled: bool = True
+    message_enabled: bool = False
     tray_message: str = "Countdown completed"
     tray_message_enabled: bool = False
-    audio_file: str = r".\sounds\alarm_clock_bell.wav"
-    audio_file_enabled: bool = False
-    music_enabled: bool = False
+    audio_file: str = r"sounds\alarm_03.wav"
+    audio_file_enabled: bool = True
+    music_enabled: bool = True
     run_app: str = ""
     run_app_enabled: bool = False
 
@@ -54,14 +54,14 @@ class Settings:
     height: int = 0
     x: int = 0
     y: int = 0
-    position: int = 0
+    position: int = POSITIONS.index("Remember position")
 
-    font_name: str = "Segoe UI"
+    font_name: str = "Arial"
     font_charset: int = 0
     font_size: int = 38
-    font_style: int = 0
-    font_color: int = 0x3D2516
-    background_color: int = NO_COLOR
+    font_style: int = 1
+    font_color: int = 0x0000FF
+    background_color: int = 0x000000
 
 
 INI_KEYS = {

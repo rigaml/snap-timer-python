@@ -1,6 +1,6 @@
 # SnapTimer background music credits
 
-These recordings may be copied, edited, and redistributed, including commercially, under the licenses below. Keep this file with the MP3s when you share them to preserve the required CC BY 4.0 credits.
+These recordings may be copied, edited, and redistributed, including commercially, under the licenses below. Keep this file with the tracks when you share them to preserve the required CC BY 4.0 credits. The Windows release uses the same filenames with a `.wav` extension.
 
 All tracks were converted to compact mono MP3s, with volume adjustments and short fades. The edits for individual tracks are listed below.
 
