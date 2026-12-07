@@ -575,8 +575,10 @@ class SnapTimer:
         if self.root.state() == "normal":
             bounds = window_bounds(self.root.winfo_id())
             self._window_position = (bounds.left, bounds.top)
-            if not self.compact:
-                self._full_size = (self.root.winfo_width(), self.root.winfo_height())
+            self._full_size = (self.root.winfo_width(), self.root.winfo_height())
+            if self.compact:
+                # The size the window has with its controls, around the clock as it is now.
+                self._full_size = (self._full_size[0], self._full_size[1] + self._controls.winfo_reqheight())
 
     def _restore_size(self, size: tuple[int, int]) -> None:
         min_width, min_height = self.root.minsize()
@@ -710,13 +712,13 @@ class SnapTimer:
         if compact == self.compact:
             return
         self._remember_position()
-        size = self._full_size
+        # Keep the clock area at its current size, so the clock text keeps the size the user
+        # gave it by resizing the window in either mode. Only the controls come and go.
+        width = self.root.winfo_width()
+        clock_height = self._clock_area.winfo_height() + 2 * WINDOW_PADDING
+        size = (width, clock_height if compact else clock_height + self._controls.winfo_reqheight())
         self.compact = compact
         if compact:
-            compact_size = (
-                self.root.winfo_width(),
-                self._clock_area.winfo_height() + 2 * WINDOW_PADDING,
-            )
             self._full_focus = self.root.focus_lastfor()
             self.root.configure(menu="")
             self._controls.pack_forget()
@@ -726,13 +728,9 @@ class SnapTimer:
             self._controls.pack(anchor="e")
         self.root.update_idletasks()
         self._update_minimum_size()
-        if compact:
-            self._restore_size(compact_size)
-        else:
-            if size is not None:
-                self._restore_size(size)
-            if self._full_focus is not None:
-                self._full_focus.focus_set()
+        self._restore_size(size)
+        if not compact and self._full_focus is not None:
+            self._full_focus.focus_set()
 
     def show_options(self) -> None:
         if self.alarm:

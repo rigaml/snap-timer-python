@@ -104,6 +104,30 @@ class DesktopTests(unittest.TestCase):
             controls.winfo_rootx() + controls.winfo_width(), display.winfo_rootx() + display.winfo_width(),
         )
 
+    def test_resizing_in_compact_mode_keeps_the_clock_size_when_the_controls_return(self):
+        self.root.geometry("300x150")
+        self.root.update()
+        self.app.toggle_compact()
+        self.root.update()
+        self.root.geometry("700x260")  # The user drags the compact window larger
+        self.root.update()
+        clock_size = self.app._clock_font.cget("size")
+        compact_height = self.root.winfo_height()
+
+        self.app.save()
+        saved = self.store.load()
+        controls_height = self.app._controls.winfo_reqheight()
+        self.assertEqual((saved.width, saved.height), (700, compact_height + controls_height))
+
+        for compact in (False, True, False):
+            self.app.toggle_compact()
+            self.root.update()
+            self.assertEqual(self.app.compact, compact)
+            self.assertEqual(self.app._clock_font.cget("size"), clock_size)
+            self.assertEqual(self.root.winfo_width(), 700)
+            expected = compact_height if compact else compact_height + controls_height
+            self.assertEqual(self.root.winfo_height(), expected)
+
     def test_clock_fits_both_dimensions_in_full_and_compact_modes(self):
         display = self.app._display
         clock_font = self.app._clock_font

@@ -75,6 +75,7 @@ Countdown recording credits and licenses are listed in `MUSIC-CREDITS.md` in the
 
 ### 2026-12-07
 
+- Fixed resizing the window in compact mode being undone when the controls returned. The clock now keeps the size you set in either mode.
 - Changed the default clock color to green.
 - Added a red warning when the elapsed time passes a limit set in **Options → General**, 30 minutes by default.
 - Added a count of automatic restarts beneath the elapsed time.
