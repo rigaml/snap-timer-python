@@ -7,6 +7,7 @@ import tkinter as tk
 from tkinter import colorchooser, filedialog, font, ttk
 
 from .settings import ASSETS, POSITIONS, Settings, SettingsStore, color_hex, color_value
+from .timer import MAX_DURATION
 
 DISPLAY_BACKGROUND = "#eaf0f7"
 DISPLAY_FOREGROUND = "#16253d"
@@ -101,14 +102,46 @@ class Options(tk.Toplevel):
 
     def _general(self, page: ttk.Frame) -> None:
         for row, (key, title) in enumerate(GENERAL_OPTIONS):
-            ttk.Checkbutton(
-                page, text=title, variable=self._variable(key, tk.BooleanVar),
-            ).grid(row=row, column=0, columnspan=2, sticky="w", pady=2)
+            variable = self._variable(key, tk.BooleanVar)
+            ttk.Checkbutton(page, text=title, variable=variable).grid(
+                row=row, column=0, columnspan=1 if key == "show_elapsed" else 2, sticky="w", pady=2,
+            )
+            if key == "show_elapsed":
+                self._elapsed_limit_controls(page, row, variable)
         self._position = tk.StringVar(self, POSITIONS[self._original.position])
         ttk.Label(page, text="Startup position").grid(row=len(GENERAL_OPTIONS), sticky="w", pady=(12, 0))
         ttk.Combobox(
             page, values=POSITIONS, textvariable=self._position, state="readonly", width=19,
         ).grid(row=len(GENERAL_OPTIONS), column=1, sticky="w", padx=(10, 0), pady=(12, 0))
+
+    def _elapsed_limit_controls(self, page: ttk.Frame, row: int, enabled: tk.BooleanVar) -> None:
+        self._elapsed_limit = tk.StringVar(self, str(self._original.elapsed_limit))
+        limit = ttk.Frame(page)
+        limit.grid(row=row, column=1, sticky="w", padx=(10, 0))
+        ttk.Label(limit, text="Red after").pack(side="left")
+        validation = (
+            self.register(lambda text: not text or (len(text) <= 4 and text.isascii() and text.isdecimal())),
+            "%P",
+        )
+        spinbox = ttk.Spinbox(
+            limit, from_=1, to=MAX_DURATION, increment=5, width=5, textvariable=self._elapsed_limit,
+            validate="key", validatecommand=validation,
+        )
+        spinbox.pack(side="left", padx=4)
+        ttk.Label(limit, text="minutes").pack(side="left")
+
+        def sync(*_):
+            spinbox.state(("!disabled",) if enabled.get() else ("disabled",))
+
+        enabled.trace_add("write", sync)
+        sync()
+
+    def _elapsed_limit_minutes(self) -> int:
+        """The entered limit, kept within range. An empty or invalid entry keeps the old limit."""
+        text = self._elapsed_limit.get()
+        if not (text.isascii() and text.isdecimal()):
+            return self._original.elapsed_limit
+        return min(MAX_DURATION, max(1, int(text)))
 
     def _alarms(self, page: ttk.Frame) -> None:
         page.columnconfigure(0, weight=1)
@@ -231,6 +264,7 @@ class Options(tk.Toplevel):
         return replace(
             self._original, **(values | {
                 "position": POSITIONS.index(self._position.get()),
+                "elapsed_limit": self._elapsed_limit_minutes(),
                 "font_name": values["font_name"].strip() or Settings.font_name,
                 "font_color": self._foreground,
                 "background_color": self._background,

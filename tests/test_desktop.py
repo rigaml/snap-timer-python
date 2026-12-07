@@ -169,6 +169,41 @@ class DesktopTests(unittest.TestCase):
         self.app.toggle()
         self.assertEqual(self.app._elapsed_text.get(), "00:00:00")
 
+    def test_elapsed_clock_turns_red_after_the_limit_and_counts_overruns(self):
+        from snaptimer.app import ELAPSED_WARNING_COLOR
+
+        self.app.show_options()
+        self.app.options._values["show_elapsed"].set(True)
+        self.app.options._values["auto_restart"].set(True)
+        self.app.options._values["message_enabled"].set(False)
+        self.app.options._elapsed_limit.set("1")
+        self.app.options._accept()
+        self.assertEqual(self.store.load().elapsed_limit, 1)
+        elapsed, overruns = self.app._elapsed_display, self.app._overrun_display
+        self.root.update()
+        self.assertGreaterEqual(overruns.winfo_rooty(), elapsed.winfo_rooty() + elapsed.winfo_height())
+        self.assertLess(abs(self.app._overrun_font.cget("size")), abs(self.app._elapsed_font.cget("size")))
+        normal = str(elapsed.cget("foreground"))
+        self.assertNotEqual(normal, ELAPSED_WARNING_COLOR)
+
+        now = 0
+        self.app.timer._clock = lambda: now
+        self.app.toggle()
+        self.assertEqual(self.app._overrun_text.get(), "0")
+        for now, count in ((1, "1"), (2, "2"), (60, "3")):
+            self.wait_for(lambda count=count: self.app._overrun_text.get() == count)
+        self.assertEqual(str(elapsed.cget("foreground")), normal)
+        now = 61
+        self.wait_for(lambda: str(elapsed.cget("foreground")) == ELAPSED_WARNING_COLOR)
+        self.assertEqual(str(overruns.cget("foreground")), ELAPSED_WARNING_COLOR)
+        self.assertEqual(self.app._overrun_text.get(), "4")
+
+        self.app.reset()
+        self.assertEqual(self.app._overrun_text.get(), "4")
+        self.app.toggle()
+        self.assertEqual(self.app._overrun_text.get(), "0")
+        self.assertEqual(str(elapsed.cget("foreground")), normal)
+
     def test_minimum_width_keeps_a_draggable_caption_and_minimize_button(self):
         from ctypes import addressof, sizeof
         from snaptimer.windows import SendMessage, TitleBarInfo, WM_GETTITLEBARINFOEX, window_bounds, window_handle

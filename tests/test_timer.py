@@ -40,6 +40,29 @@ class TimerTests(unittest.TestCase):
         clock.now += 1.5
         self.assertEqual(timer.session_seconds, 1)
 
+    def test_overruns_count_automatic_restarts_until_the_next_session(self):
+        clock = Clock()
+        timer = Timer(10, clock)
+        timer.start()
+        timer.restart_after_alarm(Fraction(1))
+        self.assertEqual(timer.overruns, 0)
+        for expected in (1, 2):
+            clock.now += 10
+            self.assertTrue(timer.advance())
+            timer.restart_after_alarm(Fraction(1))
+            self.assertEqual(timer.overruns, expected)
+        timer.pause()
+        timer.start()
+        self.assertEqual(timer.overruns, 2)
+        timer.reset()
+        self.assertEqual(timer.overruns, 2)
+        timer.start()
+        self.assertEqual(timer.overruns, 0)
+        clock.now += 10
+        self.assertTrue(timer.advance())
+        timer.start()  # Starting by hand after the alarm begins a new session.
+        self.assertEqual(timer.overruns, 0)
+
     def test_pausing_preserves_fractional_seconds(self):
         clock = Clock()
         timer = Timer(2, clock)

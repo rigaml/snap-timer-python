@@ -17,7 +17,7 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(store.load(), Settings())
             wanted = Settings(
                 duration=90, always_on_top=True, minimize_to_tray=True, auto_start=True,
-                hide_seconds=True, show_elapsed=True, click_time=False, double_click_time=False,
+                hide_seconds=True, show_elapsed=True, elapsed_limit=45, click_time=False, double_click_time=False,
                 auto_restart=True, restart_fraction="0.91", loop_audio=True, ticking=True, auto_save=False,
                 seconds_mode=True, message="100% prêt", message_enabled=False,
                 tray_message="⏰", tray_message_enabled=True, audio_file=r".\a.wav",
@@ -34,7 +34,7 @@ class SettingsTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "snaptimer.ini"
             path.write_bytes(
-                b"[main]\r\nMinutes=9000\r\nSecondsMode=1\r\nAutoStart=bad\r\nShowElapsed=0\r\n"
+                b"[main]\r\nMinutes=9000\r\nElapsedLimit=0\r\nSecondsMode=1\r\nAutoStart=bad\r\nShowElapsed=0\r\n"
                 b"[Placement]\r\nWinPosition=777\r\nWinLeft=-1500\r\n"
                 b"[Fonts]\r\nColor=8388608\r\n[Other]\r\nKeep=1\r\n"
             )
@@ -44,6 +44,7 @@ class SettingsTests(unittest.TestCase):
             self.assertTrue(settings.seconds_mode)
             self.assertFalse(settings.auto_start)
             self.assertFalse(settings.show_elapsed)
+            self.assertEqual(settings.elapsed_limit, 1)
             self.assertEqual(settings.restart_fraction, "None")
             self.assertEqual(settings.x, -1500)
             self.assertEqual(settings.position, 5)

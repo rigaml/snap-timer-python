@@ -32,6 +32,10 @@ WINDOW_PADDING = 3
 CLOCK_PADDING = 2
 DEFAULT_CLOCK_POINTS = 38
 MIN_CLOCK_PIXELS = 12
+ELAPSED_WARNING_COLOR = "#ff0000"
+# Font sizes beside the clock, in fifths of the clock size. The two lines together are about
+# as tall as the clock.
+ELAPSED_FIFTHS, OVERRUN_FIFTHS = 3, 2
 PREVIOUS_DEFAULT_SIZE = (324, 212)
 
 
@@ -83,6 +87,8 @@ class SnapTimer:
         self._clock_measurements: dict[tuple[int, str], tuple[int, int]] = {}
         self._time_text = tk.StringVar(root)
         self._elapsed_text = tk.StringVar(root)
+        self._overrun_text = tk.StringVar(root, "0")
+        self._elapsed_warning = False
         self._entry_text = tk.StringVar(root, str(settings.duration))
 
         root.withdraw()
@@ -125,6 +131,7 @@ class SnapTimer:
         frame.pack(fill="both", expand=True)
         self._clock_font = font.Font(self.root)
         self._elapsed_font = font.Font(self.root)
+        self._overrun_font = font.Font(self.root)
         self._measure_font = font.Font(self.root)
         self._clock_area = ttk.Frame(frame)
         self._clock_area.pack_propagate(False)
@@ -134,10 +141,19 @@ class SnapTimer:
             borderwidth=0, highlightthickness=0, padx=CLOCK_PADDING, pady=CLOCK_PADDING,
         )
         self._display.pack(side="left", fill="both", expand=True)
+        # Elapsed session time, with the number of automatic restarts beneath it.
+        self._elapsed_column = tk.Frame(self._clock_area, borderwidth=0, highlightthickness=0)
         self._elapsed_display = tk.Label(
-            self._clock_area, textvariable=self._elapsed_text, font=self._elapsed_font,
-            borderwidth=0, highlightthickness=0, padx=CLOCK_PADDING, pady=CLOCK_PADDING,
+            self._elapsed_column, textvariable=self._elapsed_text, font=self._elapsed_font,
+            borderwidth=0, highlightthickness=0, padx=CLOCK_PADDING, pady=0,
         )
+        self._overrun_display = tk.Label(
+            self._elapsed_column, textvariable=self._overrun_text, font=self._overrun_font,
+            borderwidth=0, highlightthickness=0, padx=CLOCK_PADDING, pady=0,
+        )
+        # Equal extra space above and below keeps the pair centered beside the clock.
+        self._elapsed_display.pack(side="top", expand=True, anchor="s", pady=(CLOCK_PADDING, 0))
+        self._overrun_display.pack(side="top", expand=True, anchor="n", pady=(0, CLOCK_PADDING))
 
         self._controls = ttk.Frame(frame, padding=(0, 3, 0, 0))
         self._controls.pack(anchor="e")
@@ -189,7 +205,7 @@ class SnapTimer:
         self._menu.add_cascade(label="Help", menu=help_menu, underline=0)
         self.root.configure(menu=self._menu)
 
-        for display in (self._display, self._elapsed_display):
+        for display in (self._display, self._elapsed_column, self._elapsed_display, self._overrun_display):
             display.bind("<Button-1>", self._schedule_click)
             display.bind("<Double-Button-1>", self._double_click)
             display.bind("<Button-3>", self._display_menu)
@@ -365,11 +381,16 @@ class SnapTimer:
         time_text = format_time(self.timer.seconds, self.settings.hide_seconds)
         clock_width_changed = len(time_text) != len(self._time_text.get())
         if self.settings.show_elapsed:
-            elapsed = format_time(self.timer.session_seconds, self.settings.hide_seconds)
-            previous = self._elapsed_text.get()
-            if elapsed != previous:
-                self._elapsed_text.set(elapsed)
-                clock_width_changed |= len(elapsed) != len(previous)
+            session_seconds = self.timer.session_seconds
+            for variable, text in (
+                (self._elapsed_text, format_time(session_seconds, self.settings.hide_seconds)),
+                (self._overrun_text, str(self.timer.overruns)),
+            ):
+                previous = variable.get()
+                if text != previous:
+                    variable.set(text)
+                    clock_width_changed |= len(text) != len(previous)
+            self._show_elapsed_warning(session_seconds > self.settings.elapsed_limit * 60)
         if state is State.RUNNING:
             caption = f"{time_text} - {TITLE}"
         else:
@@ -566,18 +587,20 @@ class SnapTimer:
     def _apply_appearance(self) -> None:
         settings = self.settings
         self.root.attributes("-topmost", settings.always_on_top)
-        for clock_font in (self._clock_font, self._elapsed_font):
+        for clock_font in (self._clock_font, self._elapsed_font, self._overrun_font):
             clock_font.configure(**font_attributes(settings.font_name, clock_font.cget("size"), settings.font_style))
         self._measure_font.configure(**font_attributes(settings.font_name, -MIN_CLOCK_PIXELS, settings.font_style))
         self._clock_measurements.clear()
         bg = color_hex(settings.background_color, DISPLAY_BACKGROUND)
         fg = color_hex(settings.font_color, DISPLAY_FOREGROUND)
         self._display.configure(background=bg, foreground=fg)
-        self._elapsed_display.configure(background=bg, foreground=fg)
+        for widget in (self._elapsed_column, self._elapsed_display, self._overrun_display):
+            widget.configure(background=bg)
+        self._show_elapsed_warning(self._elapsed_warning, force=True)
         if settings.show_elapsed:
-            self._elapsed_display.pack(side="right", fill="y")
+            self._elapsed_column.pack(side="right", fill="y")
         else:
-            self._elapsed_display.pack_forget()
+            self._elapsed_column.pack_forget()
         width, height = self._clock_size(-MIN_CLOCK_PIXELS)
         self._clock_area.configure(width=width, height=height)
         self.root.update_idletasks()
@@ -595,18 +618,35 @@ class SnapTimer:
             )
         return self._clock_measurements[key]
 
+    def _show_elapsed_warning(self, warning: bool, *, force: bool = False) -> None:
+        """Color the elapsed time and overrun count red once the session passes the limit."""
+        if warning == self._elapsed_warning and not force:
+            return
+        self._elapsed_warning = warning
+        color = (
+            ELAPSED_WARNING_COLOR if warning
+            else color_hex(self.settings.font_color, DISPLAY_FOREGROUND)
+        )
+        for label in (self._elapsed_display, self._overrun_display):
+            label.configure(foreground=color)
+
     @staticmethod
-    def _elapsed_size(size: int) -> int:
-        smaller = max(1, abs(size) * 3 // 5)
+    def _scaled_size(size: int, fifths: int) -> int:
+        smaller = max(1, abs(size) * fifths // 5)
         return -smaller if size < 0 else smaller
 
     def _clock_size(self, size: int) -> tuple[int, int]:
         width, height = self._measure_clock(size, self._time_text.get())
         padding = 2 * CLOCK_PADDING
         if self.settings.show_elapsed:
-            elapsed_width, elapsed_height = self._measure_clock(self._elapsed_size(size), self._elapsed_text.get())
-            width += elapsed_width + padding
-            height = max(height, elapsed_height)
+            elapsed_width, elapsed_height = self._measure_clock(
+                self._scaled_size(size, ELAPSED_FIFTHS), self._elapsed_text.get(),
+            )
+            overrun_width, overrun_height = self._measure_clock(
+                self._scaled_size(size, OVERRUN_FIFTHS), self._overrun_text.get(),
+            )
+            width += max(elapsed_width, overrun_width) + padding
+            height = max(height, elapsed_height + overrun_height)
         return width + padding, height + padding
 
     def _default_clock_area(self) -> tuple[int, int]:
@@ -631,8 +671,10 @@ class SnapTimer:
         size = -max(1, high)
         if size != self._clock_font.cget("size"):
             self._clock_font.configure(size=size)
-        if self.settings.show_elapsed and self._elapsed_size(size) != self._elapsed_font.cget("size"):
-            self._elapsed_font.configure(size=self._elapsed_size(size))
+        if self.settings.show_elapsed:
+            for side_font, fifths in ((self._elapsed_font, ELAPSED_FIFTHS), (self._overrun_font, OVERRUN_FIFTHS)):
+                if self._scaled_size(size, fifths) != side_font.cget("size"):
+                    side_font.configure(size=self._scaled_size(size, fifths))
 
     def _update_minimum_size(self) -> None:
         widget_id = self.root.winfo_id()

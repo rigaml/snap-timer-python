@@ -48,6 +48,7 @@ class Settings:
     auto_start: bool = False
     hide_seconds: bool = False
     show_elapsed: bool = True
+    elapsed_limit: int = 30  # Minutes before the elapsed clock turns red
     click_time: bool = True
     double_click_time: bool = True
     auto_restart: bool = True
@@ -79,7 +80,7 @@ class Settings:
     font_charset: int = 0
     font_size: int = 38
     font_style: int = 1
-    font_color: int = 0x0000FF
+    font_color: int = 0x00FF00  # BGR, as in the original INI files
     background_color: int = 0x000000
 
     @property
@@ -97,7 +98,8 @@ INI_KEYS = {
     "Main": {
         "duration": "Minutes", "always_on_top": "AlwaysOnTop",
         "minimize_to_tray": "MinToTray", "auto_start": "AutoStart",
-        "hide_seconds": "HideSeconds", "show_elapsed": "ShowElapsed", "click_time": "ClickTime",
+        "hide_seconds": "HideSeconds", "show_elapsed": "ShowElapsed",
+        "elapsed_limit": "ElapsedLimit", "click_time": "ClickTime",
         "double_click_time": "DoubleClickTime", "auto_restart": "AutoRestart",
         "restart_fraction": "RestartFraction",
         "loop_audio": "LoopAudio", "ticking": "TickingEnabled",
@@ -206,7 +208,7 @@ class SettingsStore:
                     continue
 
         limits = {
-            "duration": (0, MAX_DURATION), "position": (int(min(Position)), int(max(Position))),
+            "duration": (0, MAX_DURATION), "elapsed_limit": (1, MAX_DURATION), "position": (int(min(Position)), int(max(Position))),
             "width": (0, 32767), "height": (0, 32767), "font_size": (8, 96),
             "font_style": (0, 15), "x": (-32768, 32767), "y": (-32768, 32767),
         }
