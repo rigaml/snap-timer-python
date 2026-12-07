@@ -2,29 +2,58 @@
 
 from dataclasses import replace
 from functools import partial
-from pathlib import Path
 import tkinter as tk
 from tkinter import font, messagebox, ttk
 
 
-from .alerts import Audio, open_file, open_target
-from .music import MediaPlayer, numbered_tracks
+from .alerts import open_file, open_target
+from .music import numbered_tracks
 from .options import DISPLAY_BACKGROUND, DISPLAY_FOREGROUND, Options, font_attributes
-from .settings import ASSETS, RESTART_FRACTIONS, Settings, SettingsStore, color_hex, parse_restart_fraction
+from .settings import (
+    ASSETS, RESTART_FRACTIONS, Position, Settings, SettingsStore, color_hex, parse_restart_fraction,
+)
+from .soundtrack import SoundError, Soundtrack
 from .timer import MAX_DURATION, State, Timer, format_time
 from .windows import (
-    GetDoubleClickTime, SetForegroundWindow, Tray, minimum_caption_width, place_window,
-    pointer_over_window, window_bounds, window_handle, window_monitor,
+    GetDoubleClickTime, SetForegroundWindow, Tray, cursor_position, minimum_caption_width,
+    move_window, pointer_over_window, window_bounds, window_handle, window_monitor, work_area,
 )
 
 TITLE = "SnapTimer"
-TICKING_SOUND = ASSETS / "sounds" / "ticking" / "ticking.wav"
+IMAGES = ASSETS / "images"
+TRAY_ICONS = {
+    State.READY: IMAGES / "snaptimer.ico",
+    State.RUNNING: IMAGES / "snaptimer_run.ico",
+    State.PAUSED: IMAGES / "snaptimer_pause.ico",
+    State.FINISHED: IMAGES / "snaptimer_done.ico",
+}
 WEBSITE = "https://dan.hersam.com/software/snaptimer/"
 WINDOW_PADDING = 3
 CLOCK_PADDING = 2
 DEFAULT_CLOCK_POINTS = 38
 MIN_CLOCK_PIXELS = 12
 PREVIOUS_DEFAULT_SIZE = (324, 212)
+
+
+def place_window(widget_id: int, position: int, saved_x: int, saved_y: int) -> None:
+    """Move a window to a startup position inside the work area of its monitor."""
+    position = Position(position)
+    target = (saved_x, saved_y) if position is Position.REMEMBERED else cursor_position()
+    work = work_area(*target)
+    if work is None:
+        return
+    bounds = window_bounds(widget_id)
+    right = max(work.left, work.right - (bounds.right - bounds.left))
+    bottom = max(work.top, work.bottom - (bounds.bottom - bounds.top))
+    x, y = {
+        Position.CENTERED: ((work.left + right) // 2, (work.top + bottom) // 2),
+        Position.REMEMBERED: (min(right, max(work.left, saved_x)), min(bottom, max(work.top, saved_y))),
+        Position.TOP_LEFT: (work.left, work.top),
+        Position.TOP_RIGHT: (right, work.top),
+        Position.BOTTOM_LEFT: (work.left, bottom),
+        Position.BOTTOM_RIGHT: (right, bottom),
+    }[position]
+    move_window(widget_id, x, y)
 
 
 class SnapTimer:
@@ -35,12 +64,8 @@ class SnapTimer:
         self.root = root
         self.settings = settings
         self.store = store
-        self.timer = Timer(settings.duration * (1 if settings.seconds_mode else 60))
-        self.audio = Audio()
-        self.music = MediaPlayer()
-        self._interval_alarm = MediaPlayer()
-        self._tracks = numbered_tracks(ASSETS / "music")
-        self._track_index = 0
+        self.timer = Timer(settings.duration * settings.unit_seconds)
+        self.sound = Soundtrack(numbered_tracks(ASSETS / "music"))
         self.options = None
         self.alarm = None
         self.tray = None
@@ -48,7 +73,6 @@ class SnapTimer:
         self._closing = False
         self._click_job = None
         self._poll_job = None
-        self._ticking_pending = False
         self._last_display = None
         self._duration = settings.duration
         self._window_position = (settings.x, settings.y)
@@ -63,7 +87,7 @@ class SnapTimer:
 
         root.withdraw()
         root.title(TITLE)
-        root.iconbitmap(default=str(ASSETS / "images" / "snaptimer.ico"))
+        root.iconbitmap(default=str(IMAGES / "snaptimer.ico"))
         root.protocol("WM_DELETE_WINDOW", self.close)
         self._build_window()
         self._render()
@@ -84,7 +108,7 @@ class SnapTimer:
         self._pointer_inside = pointer_over_window(root.winfo_id())
 
         try:
-            self.tray = Tray(self._tray_activated, self._tray_menu)
+            self.tray = Tray(self._tray_activated, self._tray_menu, TRAY_ICONS, TITLE)
         except OSError:
             # The main window remains usable if Explorer has no notification area.
             pass
@@ -132,7 +156,7 @@ class SnapTimer:
         self._restart_fraction.bind("<KP_Enter>", self._restart_fraction_entered)
         self._restart_fraction.bind("<Control-Return>", partial(self._key_action, self.toggle))
         self._control_images = {
-            name: tk.PhotoImage(master=self.root, file=ASSETS / "images" / f"control_{icon}.png")
+            name: tk.PhotoImage(master=self.root, file=IMAGES / f"control_{icon}.png")
             for name, icon in (("Start", "play"), ("Pause", "pause"), ("Reset", "stop"))
         }
         self._toggle_button = ttk.Button(
@@ -263,12 +287,10 @@ class SnapTimer:
 
     def _set_preset(self, duration: int) -> None:
         self._duration = duration
-        self.timer.preset = duration * (1 if self.settings.seconds_mode else 60)
+        self.timer.preset = duration * self.settings.unit_seconds
         if self.timer.state is not State.RUNNING:
             self.timer.reset()
-            self._stop_sound()
-            self.music.close()
-            self._interval_alarm.close()
+            self.sound.stop_all()
             self._render()
 
     def _accept_entry(self) -> bool:
@@ -293,7 +315,7 @@ class SnapTimer:
                 self._finish()
                 return
             self.timer.pause()
-            self._stop_sound()
+            self.sound.stop_sound()
             self._sync_music()
         elif self._accept_entry() and self._commit_restart_fraction(report=True):
             self._start()
@@ -301,13 +323,13 @@ class SnapTimer:
 
     def _start(self, *, after_alarm=False) -> None:
         if after_alarm:
-            self.timer.restart_after_alarm(parse_restart_fraction(self.settings.restart_fraction))
-            self._track_index += 1
+            self.timer.restart_after_alarm(self.settings.restart_ratio)
+            self.sound.next_track()
         else:
-            self._stop_sound()
-            self._interval_alarm.close()
+            self.sound.stop_sound()
+            self.sound.interval_alarm.close()
             if self.timer.state is not State.PAUSED:
-                self._track_index = 0
+                self.sound.first_track()
             self.timer.start()
         self._sync_ticking()
         self._sync_music()
@@ -315,25 +337,25 @@ class SnapTimer:
     def reset(self) -> None:
         if self.options or self.alarm or not self._accept_entry():
             return
-        self._stop_sound()
-        self.music.close()
-        self._interval_alarm.close()
+        self.sound.stop_all()
         self.timer.reset()
         self._render()
 
     def _tick(self) -> None:
+        # Tk has no events for these, so poll: tray clicks queued by the native window,
+        # countdown expiry, the end of a WAV or music track, and the pointer leaving the window.
         if self.tray:
             self.tray.dispatch()
         if self._closing:
             return
         if self.timer.advance():
             self._finish()
-        elif self._interval_alarm.path is not None:
+        elif self.sound.waiting_for_alarm:
             self._after_alarm()
-        elif self._ticking_pending:
+        elif self.sound.ticking_pending:
             self._sync_ticking()
-        if self.timer.state is State.RUNNING and self.music.path is not None:
-            self._sync_music()
+        if self.timer.state is State.RUNNING and self.sound.music.path is not None:
+            self._sync_music()  # Loops the track when it reaches its end.
         self._render()
         self._update_compact_mode()
         self._poll_job = self.root.after(75, self._tick)
@@ -366,8 +388,8 @@ class SnapTimer:
             self.tray.update(state, time_text if state is State.RUNNING else TITLE)
 
     def _finish(self) -> None:
-        self._stop_sound()
-        self.music.close()
+        self.sound.stop_sound()
+        self.sound.music.close()
         self._render()
         for key in ("audio_file", "run_app", "tray_message", "message"):
             if getattr(self.settings, f"{key}_enabled"):
@@ -377,13 +399,11 @@ class SnapTimer:
     def _after_alarm(self) -> None:
         if self.alarm is not None or self._closing:
             return
-        if self._interval_alarm.path is not None:
-            try:
-                if self._interval_alarm.mode == "playing":
-                    return
-            except RuntimeError as error:
-                messagebox.showerror("SnapTimer Alarm", str(error), parent=self.options or self.root)
-            self._interval_alarm.close()
+        try:
+            if self.sound.interval_alarm_playing():
+                return
+        except RuntimeError as error:
+            messagebox.showerror("SnapTimer Alarm", str(error), parent=self.options or self.root)
         if self.settings.auto_restart and self.timer.state is State.FINISHED:
             self._start(after_alarm=True)
             self._render()
@@ -393,15 +413,10 @@ class SnapTimer:
         try:
             if key == "audio_file":
                 path = self.store.resolve_file(value)
-                if (
-                    not preview and settings.auto_restart and settings.music_enabled and self._tracks
-                    and self.timer.preset > 0 and not (settings.loop_audio and settings.message_enabled)
-                ):
-                    # Wait for one full play before starting the next track. A looping alarm
-                    # with a message box already has a dismissal that ends playback.
-                    self._interval_alarm.play(path)
+                if preview:
+                    self.sound.preview(path)
                 else:
-                    self.audio.play(path, loop=settings.loop_audio and not preview)
+                    self.sound.play_alarm(path, settings, countdown=self.timer.preset > 0)
             elif key == "run_app":
                 open_file(self.store.resolve_file(value))
             elif key == "tray_message":
@@ -439,7 +454,7 @@ class SnapTimer:
         dialog.bind("<Escape>", lambda event: button.invoke())
         dialog.deiconify()
         dialog.update_idletasks()
-        place_window(dialog.winfo_id(), 0, 0, 0)
+        place_window(dialog.winfo_id(), Position.CENTERED, 0, 0)
         dialog.grab_set()
         dialog.lift()
         SetForegroundWindow(window_handle(dialog.winfo_id()))
@@ -450,41 +465,20 @@ class SnapTimer:
         self.alarm = None
         if previous_grab is not None and previous_grab.winfo_exists():
             previous_grab.grab_set()
-        self._stop_sound()
+        self.sound.stop_sound()
         self._after_alarm()
 
-    def _stop_sound(self, path: Path | None = None) -> None:
-        self._ticking_pending = False
-        try:
-            self.audio.stop(path)
-        except RuntimeError:
-            pass
-
     def _sync_ticking(self) -> None:
-        self._ticking_pending = False
-        if self.timer.state is not State.RUNNING:
-            return
-        if not self.settings.ticking:
-            self._stop_sound(TICKING_SOUND)
-        elif not self.audio.looping:
-            try:
-                self._ticking_pending = not self.audio.play(TICKING_SOUND, loop=True, interrupt=False)
-            except (OSError, RuntimeError):
-                self.root.bell()
+        try:
+            self.sound.sync_ticking(self.timer.state is State.RUNNING, self.settings.ticking)
+        except (OSError, RuntimeError):
+            self.root.bell()
 
     def _sync_music(self) -> None:
-        if not self.settings.music_enabled or not self._tracks or self.timer.stopwatch:
-            self.music.close()
-            return
-        track = self._tracks[self._track_index % len(self._tracks)]
         try:
-            if self.timer.state is State.RUNNING:
-                self.music.play(track)
-            elif self.timer.state is State.PAUSED:
-                self.music.pause()
-        except (OSError, RuntimeError) as error:
-            self.music.close()
-            messagebox.showerror("SnapTimer Music", f"{track.name}\n\n{error}", parent=self.options or self.root)
+            self.sound.sync_music(self.timer.state, self.timer.stopwatch, self.settings.music_enabled)
+        except SoundError as error:
+            messagebox.showerror("SnapTimer Music", str(error), parent=self.options or self.root)
 
     def _schedule_click(self, _event) -> str:
         if self.settings.click_time:
@@ -764,9 +758,7 @@ class SnapTimer:
         for job in (self._poll_job, self._click_job):
             if job is not None:
                 self.root.after_cancel(job)
-        self._stop_sound()
-        self.music.close()
-        self._interval_alarm.close()
+        self.sound.stop_all()
         if self.settings.auto_save:
             self.save()
         if self.tray:

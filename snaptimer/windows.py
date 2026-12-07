@@ -3,12 +3,10 @@
 import ctypes as ct
 from ctypes import wintypes as wt
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
+from pathlib import Path
 from time import monotonic
 from uuid import uuid4
-
-from .settings import ASSETS
-from .timer import State
 
 user32 = ct.WinDLL("user32", use_last_error=True)
 shell32 = ct.WinDLL("shell32", use_last_error=True)
@@ -113,28 +111,35 @@ GetDoubleClickTime = _api(user32, 'GetDoubleClickTime', wt.UINT)
 
 NIM_ADD, NIM_MODIFY, NIM_DELETE, NIM_SETFOCUS, NIM_SETVERSION = range(5)
 NIF_MESSAGE, NIF_ICON, NIF_TIP, NIF_INFO, NIF_SHOWTIP = 1, 2, 4, 0x10, 0x80
+NIIF_INFO = 1
+NOTIFYICON_VERSION_4 = 4
+WM_NULL = 0
 WM_TRAY = 0x8001
 WM_CONTEXTMENU = 0x007B
 WM_GETTITLEBARINFOEX = 0x033F
 SM_CXSIZE, SM_CXMINTRACK = 30, 34
 WM_LBUTTONUP, WM_RBUTTONUP = 0x0202, 0x0205
 NIN_SELECT, NIN_KEYSELECT = 0x0400, 0x0401
-
-ICONS = {
-    State.READY: "snaptimer.ico",
-    State.RUNNING: "snaptimer_run.ico",
-    State.PAUSED: "snaptimer_pause.ico",
-    State.FINISHED: "snaptimer_done.ico",
-}
+IMAGE_ICON = 1
+LR_LOADFROMFILE, LR_DEFAULTSIZE = 0x10, 0x40
+MF_STRING, MF_GRAYED, MF_DISABLED, MF_SEPARATOR = 0, 1, 2, 0x0800
+TPM_RIGHTBUTTON, TPM_RETURNCMD = 0x0002, 0x0100
+GA_ROOT = 2
+MONITOR_DEFAULTTONEAREST = 2
+SWP_NOSIZE, SWP_NOZORDER, SWP_NOACTIVATE = 0x0001, 0x0004, 0x0010
 
 
 class Tray:
-    def __init__(self, activate: Callable, menu: Callable):
+    """A notification area icon with one icon per state, such as a timer state."""
+
+    def __init__(
+        self, activate: Callable, menu: Callable, icons: Mapping[Hashable, Path], tip: str,
+    ):
         self._pending: deque[Callable] = deque()
         self._activate = activate
         self._menu = menu
-        self._state = State.READY
-        self._tip = "SnapTimer"
+        self._state = next(iter(icons))
+        self._tip = tip
         self._icons = {}
         self._version4 = False
         self._next_registration = 0.0
@@ -159,8 +164,8 @@ class Tray:
             raise error
 
         try:
-            for state, name in ICONS.items():
-                image = LoadImage(None, str(ASSETS / "images" / name), 1, 0, 0, 0x10 | 0x40)
+            for state, path in icons.items():
+                image = LoadImage(None, str(path), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)
                 if not image:
                     raise ct.WinError(ct.get_last_error())
                 self._icons[state] = image
@@ -186,10 +191,10 @@ class Tray:
         self.available = bool(NotifyIcon(NIM_ADD, ct.byref(self._appearance())))
         if self.available:
             data = self._data()
-            data.version_or_timeout = 4
+            data.version_or_timeout = NOTIFYICON_VERSION_4
             self._version4 = bool(NotifyIcon(NIM_SETVERSION, ct.byref(data)))
 
-    def update(self, state: State, tip: str) -> None:
+    def update(self, state: Hashable, tip: str) -> None:
         changed = (state, tip) != (self._state, self._tip)
         self._state, self._tip = state, tip
         if self.available and changed:
@@ -202,7 +207,7 @@ class Tray:
         # Native limits are expressed in UTF-16 code units.
         data.info_title = title.encode("utf-16-le")[:126].decode("utf-16-le", errors="ignore")
         data.info = message.encode("utf-16-le")[:510].decode("utf-16-le", errors="ignore")
-        data.info_flags = 1
+        data.info_flags = NIIF_INFO
         return bool(self.available and NotifyIcon(NIM_MODIFY, ct.byref(data)))
 
     def _window_proc(self, window, message, wparam, lparam):
@@ -235,18 +240,21 @@ class Tray:
             return
         selected = 0
         try:
-            AppendMenu(menu, 0x0003, 0, time_text)  # Disabled time heading
-            AppendMenu(menu, 0x0800, 0, None)      # Separator
+            AppendMenu(menu, MF_GRAYED | MF_DISABLED, 0, time_text)
+            AppendMenu(menu, MF_SEPARATOR, 0, None)
             for index, item in enumerate(items, 1):
                 if item is None:
-                    AppendMenu(menu, 0x0800, 0, None)
+                    AppendMenu(menu, MF_SEPARATOR, 0, None)
                 else:
-                    AppendMenu(menu, 0, index, item[0])
+                    AppendMenu(menu, MF_STRING, index, item[0])
             point = wt.POINT()
             GetCursorPos(ct.byref(point))
             SetForegroundWindow(self._window)
-            selected = TrackPopupMenu(menu, 0x0100 | 0x0002, point.x, point.y, 0, self._window, None)
-            PostMessage(self._window, 0, 0, 0)
+            selected = TrackPopupMenu(
+                menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, self._window, None,
+            )
+            # Let the menu close if the user clicks elsewhere (see TrackPopupMenu remarks).
+            PostMessage(self._window, WM_NULL, 0, 0)
             NotifyIcon(NIM_SETFOCUS, ct.byref(self._data()))
         finally:
             DestroyMenu(menu)
@@ -276,7 +284,7 @@ def enable_dpi_awareness() -> None:
 
 
 def window_handle(widget_id: int) -> int:
-    return GetAncestor(widget_id, 2)
+    return GetAncestor(widget_id, GA_ROOT)
 
 
 def window_bounds(widget_id: int) -> wt.RECT:
@@ -286,7 +294,7 @@ def window_bounds(widget_id: int) -> wt.RECT:
 
 
 def window_monitor(widget_id: int) -> int:
-    return MonitorFromWindow(window_handle(widget_id), 2)
+    return MonitorFromWindow(window_handle(widget_id), MONITOR_DEFAULTTONEAREST)
 
 
 def minimum_caption_width(widget_id: int) -> int:
@@ -322,30 +330,18 @@ def pointer_over_window(widget_id: int) -> bool | None:
     return None
 
 
-def place_window(widget_id: int, position: int, saved_x: int, saved_y: int) -> None:
-    window = window_handle(widget_id)
-    bounds = window_bounds(widget_id)
-    target = wt.POINT()
-    if position == 1:
-        target.x, target.y = saved_x, saved_y
-    else:
-        GetCursorPos(ct.byref(target))
-    monitor = MonitorFromPoint(target, 2)
+def cursor_position() -> tuple[int, int]:
+    point = wt.POINT()
+    GetCursorPos(ct.byref(point))
+    return point.x, point.y
+
+
+def work_area(x: int, y: int) -> wt.RECT | None:
+    """The work area of the monitor nearest to a screen point, excluding the taskbar."""
+    monitor = MonitorFromPoint(wt.POINT(x, y), MONITOR_DEFAULTTONEAREST)
     info = MonitorInfo(size=ct.sizeof(MonitorInfo))
-    if not GetMonitorInfo(monitor, ct.byref(info)):
-        return
+    return info.work if GetMonitorInfo(monitor, ct.byref(info)) else None
 
-    work = info.work
-    right = max(work.left, work.right - (bounds.right - bounds.left))
-    bottom = max(work.top, work.bottom - (bounds.bottom - bounds.top))
-    position_coords = {
-        0: ((work.left + right) // 2, (work.top + bottom) // 2),
-        1: (min(right, max(work.left, saved_x)), min(bottom, max(work.top, saved_y))),
-        2: (work.left, work.top),
-        3: (right, work.top),
-        4: (work.left, bottom),
-        5: (right, bottom),
-    }
-    x, y = position_coords[position]
-    SetWindowPos(window, None, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010)
 
+def move_window(widget_id: int, x: int, y: int) -> None:
+    SetWindowPos(window_handle(widget_id), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)

@@ -36,14 +36,15 @@ Settings are saved automatically by default to **%LOCALAPPDATA%\SnapTimer\snapti
 | --- | --- |
 | timer.py | Countdown and stopwatch state. Fractional time survives pause and resume, and expiration fires once. |
 | settings.py | Original INI keys, defaults, path resolution, and atomic writes. |
-| app.py, options.py | Main timer window, commands, and three-tab options dialog. |
-| windows.py, alerts.py | Native notification icon, window placement, WAV playback, and opening configured files. |
+| soundtrack.py | Ticking, one looping music track per interval, and whether an automatic restart waits for the alarm. |
+| app.py, options.py | Main timer window, commands, window placement, and three-tab options dialog. |
+| windows.py, alerts.py, music.py | Win32 calls for the notification icon and window geometry, WAV and MCI playback, and opening configured files. |
 
 The port fixes the original countdown’s off-by-one display, applies appearance changes without resetting an active timer, and restores the controls when exiting compact mode.
 
 ## Verify and build
 
-Run the behavioral and INI tests from a PowerShell prompt at the project root:
+Run the timer, settings, and sound sequencing tests from a PowerShell prompt at the project root. GitHub Actions runs them, and pyflakes, on every push and pull request.
 
     python -B -m unittest discover -s tests -v
 
@@ -75,6 +76,7 @@ Countdown recording credits and licenses are listed in `MUSIC-CREDITS.md` in the
 ### 2026-12-07
 
 - Fixed the window content extending past the frame's right edge on a monitor with a different display scale. SnapTimer now declares per-monitor DPI awareness, so Windows no longer stretches the window.
+- Moved sound and alarm sequencing into its own tested module, kept the Windows layer independent of timer state, and added CI checks. Behavior is unchanged.
 
 ### 2026-11-26
 

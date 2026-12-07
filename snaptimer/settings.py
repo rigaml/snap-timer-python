@@ -4,7 +4,9 @@ import configparser
 import locale
 import os
 from dataclasses import dataclass
+from enum import IntEnum
 from fractions import Fraction
+from functools import cached_property
 from pathlib import Path
 import re
 import sys
@@ -18,13 +20,28 @@ APP_DIR = (
     else Path(__file__).resolve().parent.parent
 )
 INI_NAME = "snaptimer.ini"
-POSITIONS = ("Centered", "Remember position", "Top left", "Top right", "Bottom left", "Bottom right")
 RESTART_FRACTIONS = ("None", "1/2", "1/3", "1/4", "1/5")
-NO_COLOR = 0x1FFFFFFF
+NO_COLOR = 0x1FFFFFFF  # Lazarus clNone. Colors outside 0–0xFFFFFF use the display default.
+
+
+class Position(IntEnum):
+    """Startup window position. The values are stored in the INI file."""
+
+    CENTERED = 0
+    REMEMBERED = 1
+    TOP_LEFT = 2
+    TOP_RIGHT = 3
+    BOTTOM_LEFT = 4
+    BOTTOM_RIGHT = 5
+
+
+# Labels for the Options dialog, in Position order.
+POSITIONS = ("Centered", "Remember position", "Top left", "Top right", "Bottom left", "Bottom right")
 
 
 @dataclass(frozen=True)
 class Settings:
+    # Stored under the original "Minutes" key, but counts seconds when seconds_mode is on.
     duration: int = 15
     always_on_top: bool = True
     minimize_to_tray: bool = False
@@ -54,14 +71,26 @@ class Settings:
     height: int = 0
     x: int = 0
     y: int = 0
-    position: int = POSITIONS.index("Remember position")
+    position: int = int(Position.REMEMBERED)
 
     font_name: str = "Arial"
+    # Charset and size are kept so INI files stay compatible with the original SnapTimer.
+    # This port sizes the clock to fit the window instead.
     font_charset: int = 0
     font_size: int = 38
     font_style: int = 1
     font_color: int = 0x0000FF
     background_color: int = 0x000000
+
+    @property
+    def unit_seconds(self) -> int:
+        """Seconds in one unit of duration."""
+        return 1 if self.seconds_mode else 60
+
+    @cached_property
+    def restart_ratio(self) -> Fraction:
+        """The validated restart_fraction as a number. Raise ValueError if it is invalid."""
+        return parse_restart_fraction(self.restart_fraction)
 
 
 INI_KEYS = {
@@ -177,7 +206,7 @@ class SettingsStore:
                     continue
 
         limits = {
-            "duration": (0, MAX_DURATION), "position": (0, len(POSITIONS) - 1),
+            "duration": (0, MAX_DURATION), "position": (int(min(Position)), int(max(Position))),
             "width": (0, 32767), "height": (0, 32767), "font_size": (8, 96),
             "font_style": (0, 15), "x": (-32768, 32767), "y": (-32768, 32767),
         }

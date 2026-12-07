@@ -4,7 +4,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from snaptimer.settings import ASSETS, Settings, SettingsStore, color_hex, color_value, parse_restart_fraction
+from snaptimer.settings import (
+    ASSETS, NO_COLOR, POSITIONS, Position, Settings, SettingsStore, color_hex, color_value,
+    parse_restart_fraction,
+)
 
 
 class SettingsTests(unittest.TestCase):
@@ -79,5 +82,13 @@ class SettingsTests(unittest.TestCase):
 
     def test_lazarus_bgr_conversion_round_trip(self):
         self.assertEqual(color_hex(color_value("#316ad1"), ""), "#316ad1")
-        self.assertEqual(color_hex(0x1FFFFFFF, "#eeeeee"), "#eeeeee")
+        self.assertEqual(color_hex(NO_COLOR, "#eeeeee"), "#eeeeee")
 
+    def test_units_restart_ratio_and_position_labels(self):
+        self.assertEqual(Settings(seconds_mode=False).unit_seconds, 60)
+        self.assertEqual(Settings(seconds_mode=True).unit_seconds, 1)
+        self.assertEqual(Settings(restart_fraction="1/4").restart_ratio, Fraction(1, 4))
+        self.assertEqual(Settings().restart_ratio, Fraction(1))
+        self.assertEqual(len(POSITIONS), len(Position))
+        self.assertEqual(POSITIONS[Position.REMEMBERED], "Remember position")
+        self.assertEqual(Settings().position, Position.REMEMBERED)

@@ -65,7 +65,6 @@ def main() -> None:
                 ], check=True)
                 track = wrapped
             command.extend(("--add-data", f"{track}:{assets_target}/music"))
-        music_credits = music / "ATTRIBUTION.md"
         if music_credits.is_file():
             command.extend(("--add-data", f"{music_credits}:{assets_target}/music"))
         python_license = Path(sys.base_prefix) / "LICENSE.txt"

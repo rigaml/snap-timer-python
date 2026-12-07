@@ -294,22 +294,22 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(tray.notify("SnapTimer test", "Test notification"))
 
     def test_audio_and_settings_changes_keep_active_timer_running(self):
-        from snaptimer.app import TICKING_SOUND
+        from snaptimer.soundtrack import TICKING_SOUND
         from snaptimer.timer import State
 
         self.app._entry_text.set("59")
         self.app.toggle()
         self.app.apply_settings(replace(self.app.settings, ticking=True, seconds_mode=False, hide_seconds=True))
-        self.assertEqual(self.app.audio._current, (TICKING_SOUND, True))
+        self.assertEqual(self.app.sound.audio.current, (TICKING_SOUND, True))
         self.assertEqual(self.app.timer.state, State.RUNNING)
         self.assertLessEqual(self.app.timer.seconds, 59)
         self.assertEqual(self.app._time_text.get(), "00:00")
         self.app.reset()
-        self.assertIsNone(self.app.audio._current)
+        self.assertIsNone(self.app.sound.audio.current)
         self.assertEqual(self.app.timer.seconds, 59 * 60)
 
     def test_automatic_restart_lets_the_wav_finish_before_ticking_resumes(self):
-        from snaptimer.app import TICKING_SOUND
+        from snaptimer.soundtrack import TICKING_SOUND
         from snaptimer.settings import ASSETS
         from snaptimer.timer import State
 
@@ -322,14 +322,14 @@ class DesktopTests(unittest.TestCase):
         self.app.timer._clock = lambda: now
         self.app.toggle()
         now = 1
-        self.wait_for(lambda: self.app.audio._current == (ASSETS / wav, False))
+        self.wait_for(lambda: self.app.sound.audio.current == (ASSETS / wav, False))
         self.assertEqual(self.app.timer.state, State.RUNNING)
         self.assertIsNone(self.app.alarm)
         self.app.apply_settings(replace(self.app.settings, ticking=True))
-        self.assertEqual(self.app.audio._current, (ASSETS / wav, False))
-        self.assertTrue(self.app._ticking_pending)
-        self.wait_for(lambda: self.app.audio._current == (TICKING_SOUND, True))
-        self.assertFalse(self.app._ticking_pending)
+        self.assertEqual(self.app.sound.audio.current, (ASSETS / wav, False))
+        self.assertTrue(self.app.sound.ticking_pending)
+        self.wait_for(lambda: self.app.sound.audio.current == (TICKING_SOUND, True))
+        self.assertFalse(self.app.sound.ticking_pending)
 
     def test_countdown_music_loops_and_follows_numbered_intervals(self):
         from snaptimer.music import numbered_tracks
@@ -342,8 +342,8 @@ class DesktopTests(unittest.TestCase):
         copyfile(ASSETS / "sounds" / "alarm_03.wav", second)
         copyfile(ASSETS / "sounds" / "siren.wav", first)
         copyfile(first, folder / "unnumbered.wav")
-        self.app._tracks = numbered_tracks(folder)
-        self.assertEqual(self.app._tracks, (first, second))
+        self.app.sound.tracks = numbered_tracks(folder)
+        self.assertEqual(self.app.sound.tracks, (first, second))
 
         self.app.apply_settings(replace(self.app.settings, auto_restart=True, message_enabled=False))
         self.app.show_options()
@@ -352,26 +352,26 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(self.store.load().music_enabled)
         now = 0
         self.app.timer._clock = lambda: now
-        with patch.object(self.app.music, "_command", wraps=self.app.music._command) as command:
+        with patch.object(self.app.sound.music, "_command", wraps=self.app.sound.music._command) as command:
             self.app.toggle()
-            self.assertEqual(self.app.music.path, first)
+            self.assertEqual(self.app.sound.music.path, first)
             self.app.toggle()
             self.assertEqual(self.app.timer.state, State.PAUSED)
-            self.assertEqual(self.app.music.mode, "paused")
+            self.assertEqual(self.app.sound.music.mode, "paused")
             self.app.toggle()
-            self.assertEqual(self.app.music.mode, "playing")
+            self.assertEqual(self.app.sound.music.mode, "playing")
             self.wait_for(lambda: sum(call.args[0].startswith("play ") for call in command.call_args_list) == 2)
-        self.assertEqual(self.app.music.path, first)
+        self.assertEqual(self.app.sound.music.path, first)
         now = 1
-        self.wait_for(lambda: self.app.music.path == second)
+        self.wait_for(lambda: self.app.sound.music.path == second)
         now = 2
-        self.wait_for(lambda: self.app.music.path == first)
+        self.wait_for(lambda: self.app.sound.music.path == first)
         self.app.reset()
-        self.assertIsNone(self.app.music.path)
+        self.assertIsNone(self.app.sound.music.path)
         self.app.toggle()
-        self.assertEqual(self.app.music.path, first)
+        self.assertEqual(self.app.sound.music.path, first)
         self.app.apply_settings(replace(self.app.settings, music_enabled=False))
-        self.assertIsNone(self.app.music.path)
+        self.assertIsNone(self.app.sound.music.path)
         self.assertEqual(self.app.timer.state, State.RUNNING)
 
     def test_music_waits_for_the_full_wav_alarm_before_the_next_interval(self):
@@ -380,7 +380,7 @@ class DesktopTests(unittest.TestCase):
 
         first = ASSETS / "sounds" / "siren.wav"
         second = ASSETS / "sounds" / "teapot.wav"
-        self.app._tracks = (first, second)
+        self.app.sound.tracks = (first, second)
         self.app.apply_settings(replace(
             self.app.settings, auto_restart=True, message_enabled=False, audio_file_enabled=True,
             audio_file=str(Path("sounds") / "alarm_03.wav"), loop_audio=True, music_enabled=True,
@@ -388,13 +388,13 @@ class DesktopTests(unittest.TestCase):
         now = 0
         self.app.timer._clock = lambda: now
         self.app.toggle()
-        self.assertEqual(self.app.music.path, first)
+        self.assertEqual(self.app.sound.music.path, first)
         now = 1
-        self.wait_for(lambda: self.app._interval_alarm.mode == "playing")
-        self.assertIsNone(self.app.music.path)
+        self.wait_for(lambda: self.app.sound.interval_alarm.mode == "playing")
+        self.assertIsNone(self.app.sound.music.path)
         self.assertEqual(self.app.timer.state, State.FINISHED)
-        self.wait_for(lambda: self.app.music.path == second)
-        self.assertEqual(self.app._interval_alarm.mode, "closed")
+        self.wait_for(lambda: self.app.sound.music.path == second)
+        self.assertEqual(self.app.sound.interval_alarm.mode, "closed")
         self.assertEqual(self.app.timer.state, State.RUNNING)
         self.assertEqual(self.app.timer.seconds, 1)
 
