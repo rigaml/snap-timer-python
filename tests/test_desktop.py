@@ -18,9 +18,9 @@ class DesktopTests(unittest.TestCase):
         import tkinter as tk
         from snaptimer.app import SnapTimer
         from snaptimer.settings import Settings, SettingsStore
-        from snaptimer.windows import SetProcessDPIAware
+        from snaptimer.windows import enable_dpi_awareness
 
-        SetProcessDPIAware()
+        enable_dpi_awareness()
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.store = SettingsStore(Path(folder.name) / "settings.ini")

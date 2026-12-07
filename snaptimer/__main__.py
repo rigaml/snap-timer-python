@@ -63,9 +63,9 @@ def main(argv: list[str] | None = None) -> int:
         from tkinter import messagebox
 
         from .app import SnapTimer
-        from .windows import SetProcessDPIAware
+        from .windows import enable_dpi_awareness
 
-        SetProcessDPIAware()
+        enable_dpi_awareness()
         root = tk.Tk()
         SnapTimer(root, settings, store, start_immediately=args.start)
         if warning:

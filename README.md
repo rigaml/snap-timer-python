@@ -72,6 +72,10 @@ Countdown recording credits and licenses are listed in `MUSIC-CREDITS.md` in the
 
 ## Changelog
 
+### 2026-12-07
+
+- Fixed the window content extending past the frame's right edge on a monitor with a different display scale. SnapTimer now declares per-monitor DPI awareness, so Windows no longer stretches the window.
+
 ### 2026-11-26
 
 - Updated the first-run Options defaults, including bold red Arial on black, and bundled countdown music with credits in the Windows release.

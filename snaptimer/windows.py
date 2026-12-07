@@ -14,6 +14,7 @@ user32 = ct.WinDLL("user32", use_last_error=True)
 shell32 = ct.WinDLL("shell32", use_last_error=True)
 kernel32 = ct.WinDLL("kernel32", use_last_error=True)
 winmm = ct.WinDLL("winmm")
+shcore = ct.WinDLL("shcore")
 LRESULT = ct.c_ssize_t
 WNDPROC = ct.WINFUNCTYPE(LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
 
@@ -105,6 +106,8 @@ SetWindowPos = _api(
     ct.c_int, ct.c_int, ct.c_int, ct.c_int, wt.UINT,
 )
 SetProcessDPIAware = _api(user32, "SetProcessDPIAware", wt.BOOL)
+SetProcessDpiAwareness = _api(shcore, "SetProcessDpiAwareness", ct.c_long, ct.c_int)
+PROCESS_PER_MONITOR_DPI_AWARE = 2
 
 GetDoubleClickTime = _api(user32, 'GetDoubleClickTime', wt.UINT)
 
@@ -261,6 +264,15 @@ class Tray:
         UnregisterClass(self._name, self._instance)
         for icon in self._icons.values():
             DestroyIcon(icon)
+
+
+def enable_dpi_awareness() -> None:
+    # With system DPI awareness only, Windows stretches the window on a monitor with another
+    # scale factor but draws the frame natively, so the content overlaps the frame's right edge.
+    # Per-monitor version 1 stops the stretching and keeps the frame at the system scale, which
+    # is the one Tk uses. Version 2 rescales the frame and menu bar, which Tk does not expect.
+    if SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE) != 0:
+        SetProcessDPIAware()
 
 
 def window_handle(widget_id: int) -> int:
