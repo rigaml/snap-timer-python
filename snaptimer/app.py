@@ -15,8 +15,9 @@ from .settings import (
 from .soundtrack import SoundError, Soundtrack
 from .timer import MAX_DURATION, State, Timer, format_time
 from .windows import (
-    GetDoubleClickTime, SetForegroundWindow, Tray, cursor_position, minimum_caption_width,
-    move_window, pointer_over_window, window_bounds, window_handle, window_monitor, work_area,
+    GetDoubleClickTime, SetForegroundWindow, Tray, cursor_position, disable_maximize_button,
+    minimum_caption_width, move_window, pointer_over_window, resize_client, window_bounds,
+    window_dpi, window_handle, window_monitor, work_area,
 )
 
 TITLE = "SnapTimer"
@@ -90,6 +91,10 @@ class SnapTimer:
         self._overrun_text = tk.StringVar(root, "0")
         self._elapsed_warning = False
         self._entry_text = tk.StringVar(root, str(settings.duration))
+        # Tk sizes everything for the DPI it starts with. Sizes are saved in those units and
+        # scaled to the DPI of the monitor the window is on.
+        self._base_dpi = self._dpi = root.winfo_fpixels("1i")
+        self._base_font_pixels = {name: self._font_pixels(name) for name in font.names(root)}
 
         root.withdraw()
         root.title(TITLE)
@@ -108,8 +113,11 @@ class SnapTimer:
         ))
         self._apply_window_bindings()
         root.deiconify()
+        disable_maximize_button(root.winfo_id())
         root.update_idletasks()
+        self._base_size = (root.winfo_width(), root.winfo_height())
         place_window(root.winfo_id(), settings.position, settings.x, settings.y)
+        self._sync_dpi()
         self._remember_position()
         self._pointer_inside = pointer_over_window(root.winfo_id())
 
@@ -184,26 +192,12 @@ class SnapTimer:
             self._controls, text="Reset", image=self._control_images["Reset"],
             compound="none", style="Toolbutton", command=self.reset,
         ).pack(side="left")
+        # The commands live in this menu instead of a menu bar, which keeps the window short.
+        self._menu_button = ttk.Button(
+            self._controls, text="⋯", width=2, style="Toolbutton", command=self._show_menu_below_button,
+        )
+        self._menu_button.pack(side="left")
         self._sync_restart_control()
-
-        self._menu = tk.Menu(self.root, tearoff=False)
-        self._file_menu = tk.Menu(self._menu, tearoff=False)
-        self._file_menu.add_command(label="Start", command=self.toggle, accelerator="Ctrl+Enter", underline=0)
-        self._file_menu.add_command(label="Reset", command=self.reset, accelerator="Ctrl+R", underline=0)
-        self._file_menu.add_separator()
-        self._file_menu.add_command(label="Exit", command=self.close, accelerator="Ctrl+Q", underline=1)
-        self._menu.add_cascade(label="File", menu=self._file_menu, underline=0)
-        edit = tk.Menu(self._menu, tearoff=False)
-        edit.add_command(label="Options…", command=self.show_options, accelerator="Ctrl+T", underline=0)
-        edit.add_command(label="Save Settings", command=self.save, accelerator="Ctrl+S", underline=0)
-        self._menu.add_cascade(label="Edit", menu=edit, underline=0)
-        view = tk.Menu(self._menu, tearoff=False)
-        view.add_command(label="Compact mode", command=self.toggle_compact, accelerator="Ctrl+M", underline=0)
-        self._menu.add_cascade(label="View", menu=view, underline=0)
-        help_menu = tk.Menu(self._menu, tearoff=False)
-        help_menu.add_command(label="About", command=self.show_about, underline=0)
-        self._menu.add_cascade(label="Help", menu=help_menu, underline=0)
-        self.root.configure(menu=self._menu)
 
         for display in (self._display, self._elapsed_column, self._elapsed_display, self._overrun_display):
             display.bind("<Button-1>", self._schedule_click)
@@ -372,6 +366,8 @@ class SnapTimer:
             self._sync_ticking()
         if self.timer.state is State.RUNNING and self.sound.music.path is not None:
             self._sync_music()  # Loops the track when it reaches its end.
+        if self.root.state() == "normal":
+            self._sync_dpi()  # The window moved to a monitor with another scale, or the scale changed.
         self._render()
         self._update_compact_mode()
         self._poll_job = self.root.after(75, self._tick)
@@ -401,7 +397,6 @@ class SnapTimer:
             button = "Pause" if state is State.RUNNING else "Start"
             self._time_text.set(time_text)
             self._toggle_button.configure(text=button, image=self._control_images[button])
-            self._file_menu.entryconfigure(0, label=button)
             self.root.title(caption)
         if clock_width_changed:
             self._fit_clock()
@@ -523,17 +518,41 @@ class SnapTimer:
             self.toggle()
         return "break"
 
-    def _display_menu(self, event) -> None:
+    def command_menu(self) -> tk.Menu:
+        """Every window command, for the ⋯ button and right-clicking the time."""
         menu = tk.Menu(self.root, tearoff=False)
-        menu.add_command(label="Show controls" if self.compact else "Compact mode", command=self.toggle_compact)
-        menu.add_command(label=self._toggle_button.cget("text"), command=self.toggle)
-        menu.add_command(label="Reset", command=self.reset)
-        menu.add_command(label="Options…", command=self.show_options)
+        for item in (
+            (self._toggle_button.cget("text"), self.toggle, "Enter"),
+            ("Reset", self.reset, "Ctrl+R"),
+            None,
+            ("Show controls" if self.compact else "Compact mode", self.toggle_compact, "Ctrl+M"),
+            ("Options…", self.show_options, "Ctrl+T"),
+            ("Save settings", self.save, "Ctrl+S"),
+            None,
+            ("About", self.show_about, ""),
+            ("Exit", self.close, "Esc"),
+        ):
+            if item is None:
+                menu.add_separator()
+            else:
+                label, command, accelerator = item
+                menu.add_command(label=label, command=command, accelerator=accelerator)
+        return menu
+
+    def _show_menu(self, x: int, y: int) -> None:
+        menu = self.command_menu()
         try:
-            menu.tk_popup(event.x_root, event.y_root)
+            menu.tk_popup(x, y)
         finally:
             menu.grab_release()
             self.root.after_idle(menu.destroy)
+
+    def _show_menu_below_button(self) -> None:
+        button = self._menu_button
+        self._show_menu(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+
+    def _display_menu(self, event) -> None:
+        self._show_menu(event.x_root, event.y_root)
 
     def _tray_activated(self) -> None:
         if self.root.state() == "withdrawn":
@@ -584,7 +603,35 @@ class SnapTimer:
         min_width, min_height = self.root.minsize()
         width = min(max(size[0], min_width), self.root.winfo_screenwidth())
         height = min(max(size[1], min_height), self.root.winfo_screenheight())
-        self.root.geometry(f"{width}x{height}")
+        if not self.root.winfo_viewable() or not resize_client(self.root.winfo_id(), width, height):
+            self.root.geometry(f"{width}x{height}")
+
+    def _font_pixels(self, name: str) -> int:
+        size = int(font.nametofont(name, self.root).actual("size"))
+        return -size if size < 0 else round(size * self._base_dpi / 72)
+
+    def _sync_dpi(self) -> None:
+        """Scale Tk's fonts and the window to the DPI of the monitor the window is on."""
+        dpi = window_dpi(self.root.winfo_id()) if self.root.winfo_viewable() else None
+        if not dpi:
+            return
+        if dpi == self._dpi:
+            # Windows keeps the outer size when the window changes monitors, so the client size
+            # changes with the frame. Keep the size from before that, in Tk's starting units.
+            self._base_size = tuple(
+                value * self._base_dpi / dpi for value in (self.root.winfo_width(), self.root.winfo_height())
+            )
+            return
+        width, height = self._base_size
+        self._dpi = dpi
+        self.root.tk.call("tk", "scaling", dpi / 72)
+        for name, pixels in self._base_font_pixels.items():
+            font.nametofont(name, self.root).configure(size=-max(1, round(pixels * dpi / self._base_dpi)))
+        self._caption_width = 0
+        self.root.update_idletasks()
+        self._update_minimum_size()
+        scale = dpi / self._base_dpi
+        self._restore_size((round(width * scale), round(height * scale)))
 
     def _apply_appearance(self) -> None:
         settings = self.settings
@@ -720,11 +767,9 @@ class SnapTimer:
         self.compact = compact
         if compact:
             self._full_focus = self.root.focus_lastfor()
-            self.root.configure(menu="")
             self._controls.pack_forget()
             self.root.focus_set()
         else:
-            self.root.configure(menu=self._menu)
             self._controls.pack(anchor="e")
         self.root.update_idletasks()
         self._update_minimum_size()
@@ -784,7 +829,10 @@ class SnapTimer:
         self._accept_restart_fraction()
         self._remember_position()
         x, y = self._window_position
-        width, height = self._full_size or (self.settings.width, self.settings.height)
+        width, height = self.settings.width, self.settings.height
+        if self._full_size is not None:
+            # Save the size in the units Tk starts with, so it suits whichever monitor comes next.
+            width, height = (round(value * self._base_dpi / self._dpi) for value in self._full_size)
         try:
             self.store.save(replace(self.settings, duration=self._duration, x=x, y=y, width=width, height=height))
         except (OSError, ValueError) as error:

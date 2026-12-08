@@ -59,10 +59,12 @@ class DesktopTests(unittest.TestCase):
         display = self.app._display
         self.assertGreaterEqual(display.winfo_width(), display.winfo_reqwidth())
         self.assertGreaterEqual(display.winfo_height(), display.winfo_reqheight())
-        entry, toggle, reset = self.app._controls.pack_slaves()
+        entry, toggle, reset, menu = self.app._controls.pack_slaves()
         self.assertIs(entry, self.app.entry)
+        self.assertIs(menu, self.app._menu_button)
         for button in (toggle, reset):
             self.assertEqual(str(button.cget("compound")), "none")
+        for button in (toggle, reset, menu):
             self.assertTrue(button.winfo_ismapped())
         play_image = toggle.cget("image")
         toggle.invoke()
@@ -98,7 +100,7 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(self.app.compact)
         self.assertEqual((self.root.winfo_width(), self.root.winfo_height()), full_size)
         self.assertEqual(self.app._clock_font.cget("size"), clock_size)
-        self.assertEqual(str(self.root.cget("menu")), str(self.app._menu))
+        self.assertEqual(str(self.root.cget("menu")), "")
         display = self.app._display
         self.assertEqual(
             controls.winfo_rootx() + controls.winfo_width(), display.winfo_rootx() + display.winfo_width(),
@@ -252,6 +254,57 @@ class DesktopTests(unittest.TestCase):
                 ]
                 self.assertGreaterEqual(hits.count(2), 8)  # HTCAPTION
                 self.assertIn(8, hits)  # HTMINBUTTON
+                self.assertTrue(info.states[3] & 0x1)  # The maximize button is unavailable.
+
+    def test_command_menu_offers_every_window_command(self):
+        from snaptimer.timer import State
+
+        menu = self.app.command_menu()
+        self.addCleanup(menu.destroy)
+        labels = [
+            menu.entrycget(index, "label") for index in range(menu.index("end") + 1)
+            if menu.type(index) == "command"
+        ]
+        self.assertEqual(
+            labels, ["Start", "Reset", "Compact mode", "Options…", "Save settings", "About", "Exit"],
+        )
+        menu.invoke(0)
+        self.assertEqual(self.app.timer.state, State.RUNNING)
+        self.assertEqual(self.app.command_menu().entrycget(0, "label"), "Pause")
+        menu.invoke(menu.index("Compact mode"))
+        self.assertTrue(self.app.compact)
+        self.assertEqual(self.app.command_menu().entrycget("Show controls", "label"), "Show controls")
+
+    def test_moving_to_a_monitor_with_another_scale_rescales_fonts_and_window(self):
+        from tkinter import font
+
+        self.root.geometry("300x150")
+        self.root.update()
+        self.app._sync_dpi()
+        dpi = self.app._dpi
+        default = font.nametofont("TkDefaultFont")
+        before = -int(default.actual("size")) if int(default.actual("size")) < 0 else None
+        size = (self.root.winfo_width(), self.root.winfo_height())
+        with patch("snaptimer.app.window_dpi", return_value=round(dpi * 1.5)):
+            self.app._sync_dpi()
+            self.root.update()
+        self.assertEqual(self.app._dpi, round(dpi * 1.5))
+        pixels = -int(default.cget("size"))
+        self.assertAlmostEqual(pixels, self.app._base_font_pixels["TkDefaultFont"] * 1.5 * self.app._base_dpi / dpi,
+                               delta=1)
+        if before is not None:
+            self.assertGreater(pixels, before)
+        self.assertAlmostEqual(self.root.winfo_width(), size[0] * 1.5, delta=2)
+        self.assertAlmostEqual(self.root.winfo_height(), size[1] * 1.5, delta=2)
+        self.app.save()
+        saved = self.store.load()
+        self.assertAlmostEqual(saved.width, size[0] * dpi / self.app._base_dpi, delta=2)
+        self.assertAlmostEqual(saved.height, size[1] * dpi / self.app._base_dpi, delta=2)
+        with patch("snaptimer.app.window_dpi", return_value=dpi):
+            self.app._sync_dpi()
+            self.root.update()
+        self.assertAlmostEqual(self.root.winfo_width(), size[0], delta=2)
+        self.assertAlmostEqual(self.root.winfo_height(), size[1], delta=2)
 
     def test_countdown_options_alarm_and_automatic_restart(self):
         from snaptimer.timer import State
