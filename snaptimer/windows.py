@@ -3,12 +3,10 @@
 import ctypes as ct
 from ctypes import wintypes as wt
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
+from pathlib import Path
 from time import monotonic
 from uuid import uuid4
-
-from .settings import ASSETS
-from .timer import State
 
 user32 = ct.WinDLL("user32", use_last_error=True)
 shell32 = ct.WinDLL("shell32", use_last_error=True)
@@ -108,33 +106,58 @@ SetWindowPos = _api(
 SetProcessDPIAware = _api(user32, "SetProcessDPIAware", wt.BOOL)
 SetProcessDpiAwareness = _api(shcore, "SetProcessDpiAwareness", ct.c_long, ct.c_int)
 PROCESS_PER_MONITOR_DPI_AWARE = 2
+DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+GetWindowLong = _api(user32, "GetWindowLongW", ct.c_long, wt.HWND, ct.c_int)
+SetWindowLong = _api(user32, "SetWindowLongW", ct.c_long, wt.HWND, ct.c_int, ct.c_long)
+
+
+def _optional_api(dll, name, result, *arguments):
+    """An API that older Windows 10 versions lack, or None."""
+    try:
+        return _api(dll, name, result, *arguments)
+    except AttributeError:
+        return None
+
+
+SetProcessDpiAwarenessContext = _optional_api(user32, "SetProcessDpiAwarenessContext", wt.BOOL, wt.HANDLE)
+GetDpiForWindow = _optional_api(user32, "GetDpiForWindow", wt.UINT, wt.HWND)
 
 GetDoubleClickTime = _api(user32, 'GetDoubleClickTime', wt.UINT)
 
 NIM_ADD, NIM_MODIFY, NIM_DELETE, NIM_SETFOCUS, NIM_SETVERSION = range(5)
 NIF_MESSAGE, NIF_ICON, NIF_TIP, NIF_INFO, NIF_SHOWTIP = 1, 2, 4, 0x10, 0x80
+NIIF_INFO = 1
+NOTIFYICON_VERSION_4 = 4
+WM_NULL = 0
 WM_TRAY = 0x8001
 WM_CONTEXTMENU = 0x007B
 WM_GETTITLEBARINFOEX = 0x033F
 SM_CXSIZE, SM_CXMINTRACK = 30, 34
 WM_LBUTTONUP, WM_RBUTTONUP = 0x0202, 0x0205
 NIN_SELECT, NIN_KEYSELECT = 0x0400, 0x0401
-
-ICONS = {
-    State.READY: "snaptimer.ico",
-    State.RUNNING: "snaptimer_run.ico",
-    State.PAUSED: "snaptimer_pause.ico",
-    State.FINISHED: "snaptimer_done.ico",
-}
+IMAGE_ICON = 1
+LR_LOADFROMFILE, LR_DEFAULTSIZE = 0x10, 0x40
+MF_STRING, MF_GRAYED, MF_DISABLED, MF_SEPARATOR = 0, 1, 2, 0x0800
+TPM_RIGHTBUTTON, TPM_RETURNCMD = 0x0002, 0x0100
+GA_ROOT = 2
+MONITOR_DEFAULTTONEAREST = 2
+SWP_NOSIZE, SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE, SWP_FRAMECHANGED = 0x0001, 0x0002, 0x0004, 0x0010, 0x0020
+GWL_STYLE = -16
+WS_MAXIMIZEBOX = 0x00010000
+STATE_SYSTEM_INVISIBLE = 0x8000
 
 
 class Tray:
-    def __init__(self, activate: Callable, menu: Callable):
+    """A notification area icon with one icon per state, such as a timer state."""
+
+    def __init__(
+        self, activate: Callable, menu: Callable, icons: Mapping[Hashable, Path], tip: str,
+    ):
         self._pending: deque[Callable] = deque()
         self._activate = activate
         self._menu = menu
-        self._state = State.READY
-        self._tip = "SnapTimer"
+        self._state = next(iter(icons))
+        self._tip = tip
         self._icons = {}
         self._version4 = False
         self._next_registration = 0.0
@@ -159,8 +182,8 @@ class Tray:
             raise error
 
         try:
-            for state, name in ICONS.items():
-                image = LoadImage(None, str(ASSETS / "images" / name), 1, 0, 0, 0x10 | 0x40)
+            for state, path in icons.items():
+                image = LoadImage(None, str(path), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)
                 if not image:
                     raise ct.WinError(ct.get_last_error())
                 self._icons[state] = image
@@ -186,10 +209,10 @@ class Tray:
         self.available = bool(NotifyIcon(NIM_ADD, ct.byref(self._appearance())))
         if self.available:
             data = self._data()
-            data.version_or_timeout = 4
+            data.version_or_timeout = NOTIFYICON_VERSION_4
             self._version4 = bool(NotifyIcon(NIM_SETVERSION, ct.byref(data)))
 
-    def update(self, state: State, tip: str) -> None:
+    def update(self, state: Hashable, tip: str) -> None:
         changed = (state, tip) != (self._state, self._tip)
         self._state, self._tip = state, tip
         if self.available and changed:
@@ -202,7 +225,7 @@ class Tray:
         # Native limits are expressed in UTF-16 code units.
         data.info_title = title.encode("utf-16-le")[:126].decode("utf-16-le", errors="ignore")
         data.info = message.encode("utf-16-le")[:510].decode("utf-16-le", errors="ignore")
-        data.info_flags = 1
+        data.info_flags = NIIF_INFO
         return bool(self.available and NotifyIcon(NIM_MODIFY, ct.byref(data)))
 
     def _window_proc(self, window, message, wparam, lparam):
@@ -235,18 +258,21 @@ class Tray:
             return
         selected = 0
         try:
-            AppendMenu(menu, 0x0003, 0, time_text)  # Disabled time heading
-            AppendMenu(menu, 0x0800, 0, None)      # Separator
+            AppendMenu(menu, MF_GRAYED | MF_DISABLED, 0, time_text)
+            AppendMenu(menu, MF_SEPARATOR, 0, None)
             for index, item in enumerate(items, 1):
                 if item is None:
-                    AppendMenu(menu, 0x0800, 0, None)
+                    AppendMenu(menu, MF_SEPARATOR, 0, None)
                 else:
-                    AppendMenu(menu, 0, index, item[0])
+                    AppendMenu(menu, MF_STRING, index, item[0])
             point = wt.POINT()
             GetCursorPos(ct.byref(point))
             SetForegroundWindow(self._window)
-            selected = TrackPopupMenu(menu, 0x0100 | 0x0002, point.x, point.y, 0, self._window, None)
-            PostMessage(self._window, 0, 0, 0)
+            selected = TrackPopupMenu(
+                menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, self._window, None,
+            )
+            # Let the menu close if the user clicks elsewhere (see TrackPopupMenu remarks).
+            PostMessage(self._window, WM_NULL, 0, 0)
             NotifyIcon(NIM_SETFOCUS, ct.byref(self._data()))
         finally:
             DestroyMenu(menu)
@@ -269,14 +295,51 @@ class Tray:
 def enable_dpi_awareness() -> None:
     # With system DPI awareness only, Windows stretches the window on a monitor with another
     # scale factor but draws the frame natively, so the content overlaps the frame's right edge.
-    # Per-monitor version 1 stops the stretching and keeps the frame at the system scale, which
-    # is the one Tk uses. Version 2 rescales the frame and menu bar, which Tk does not expect.
+    # Per-monitor version 2 draws the frame at each monitor's scale. Tk keeps the scale it
+    # started with, so the app rescales its fonts and size when the window's DPI changes.
+    if SetProcessDpiAwarenessContext is not None and SetProcessDpiAwarenessContext(
+        ct.c_void_p(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2),
+    ):
+        return
     if SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE) != 0:
         SetProcessDPIAware()
 
 
+def window_dpi(widget_id: int) -> int | None:
+    """The DPI of the monitor a window is on, or None if Windows cannot tell."""
+    if GetDpiForWindow is None:
+        return None
+    return GetDpiForWindow(window_handle(widget_id)) or None
+
+
+def resize_client(widget_id: int, width: int, height: int) -> bool:
+    """Give a top-level window this client size, measuring its actual frame."""
+    # Tk computes the frame for the scale it started with, which is wrong on other monitors.
+    window = window_handle(widget_id)
+    outer, client = wt.RECT(), wt.RECT()
+    if not GetWindowRect(window, ct.byref(outer)) or not GetClientRect(window, ct.byref(client)):
+        return False
+    return bool(SetWindowPos(
+        window, None, 0, 0,
+        width + outer.right - outer.left - client.right, height + outer.bottom - outer.top - client.bottom,
+        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+    ))
+
+
+def disable_maximize_button(widget_id: int) -> None:
+    """Grey out maximize. Windows still draws it while the minimize button is shown."""
+    window = window_handle(widget_id)
+    style = GetWindowLong(window, GWL_STYLE)
+    if style & WS_MAXIMIZEBOX:
+        SetWindowLong(window, GWL_STYLE, style & ~WS_MAXIMIZEBOX)
+        SetWindowPos(
+            window, None, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        )
+
+
 def window_handle(widget_id: int) -> int:
-    return GetAncestor(widget_id, 2)
+    return GetAncestor(widget_id, GA_ROOT)
 
 
 def window_bounds(widget_id: int) -> wt.RECT:
@@ -286,22 +349,29 @@ def window_bounds(widget_id: int) -> wt.RECT:
 
 
 def window_monitor(widget_id: int) -> int:
-    return MonitorFromWindow(window_handle(widget_id), 2)
+    return MonitorFromWindow(window_handle(widget_id), MONITOR_DEFAULTTONEAREST)
 
 
 def minimum_caption_width(widget_id: int) -> int:
     window = window_handle(widget_id)
     info = TitleBarInfo(size=ct.sizeof(TitleBarInfo))
     SendMessage(window, WM_GETTITLEBARINFOEX, 0, ct.addressof(info))
-    maximize, close = info.buttons[3], info.buttons[5]
-    # Windows can clip the minimize button at narrow widths. Use the other two buttons to size the row.
-    button_width = max(maximize.right - maximize.left, close.right - close.left)
+    minimize, maximize, close = 2, 3, 5  # Indexes into the button rectangles and states
+    shown = [index for index in (minimize, maximize, close) if not info.states[index] & STATE_SYSTEM_INVISIBLE]
+    # Windows can clip the minimize button at narrow widths. Use the others to size the row.
+    button_width = max(
+        (info.buttons[index].right - info.buttons[index].left for index in shown if index != minimize),
+        default=0,
+    )
     if button_width <= 0:
         return GetSystemMetrics(SM_CXMINTRACK) + GetSystemMetrics(SM_CXSIZE)
     client = wt.RECT()
     GetClientRect(window, ct.byref(client))
     # Leave a caption drag area about half as wide as a button, in addition to the icon and buttons.
-    return client.right - (close.right - info.bounds.left) + 3 * button_width + button_width // 2
+    return (
+        client.right - (info.buttons[close].right - info.bounds.left)
+        + len(shown) * button_width + button_width // 2
+    )
 
 
 def pointer_over_window(widget_id: int) -> bool | None:
@@ -322,30 +392,18 @@ def pointer_over_window(widget_id: int) -> bool | None:
     return None
 
 
-def place_window(widget_id: int, position: int, saved_x: int, saved_y: int) -> None:
-    window = window_handle(widget_id)
-    bounds = window_bounds(widget_id)
-    target = wt.POINT()
-    if position == 1:
-        target.x, target.y = saved_x, saved_y
-    else:
-        GetCursorPos(ct.byref(target))
-    monitor = MonitorFromPoint(target, 2)
+def cursor_position() -> tuple[int, int]:
+    point = wt.POINT()
+    GetCursorPos(ct.byref(point))
+    return point.x, point.y
+
+
+def work_area(x: int, y: int) -> wt.RECT | None:
+    """The work area of the monitor nearest to a screen point, excluding the taskbar."""
+    monitor = MonitorFromPoint(wt.POINT(x, y), MONITOR_DEFAULTTONEAREST)
     info = MonitorInfo(size=ct.sizeof(MonitorInfo))
-    if not GetMonitorInfo(monitor, ct.byref(info)):
-        return
+    return info.work if GetMonitorInfo(monitor, ct.byref(info)) else None
 
-    work = info.work
-    right = max(work.left, work.right - (bounds.right - bounds.left))
-    bottom = max(work.top, work.bottom - (bounds.bottom - bounds.top))
-    position_coords = {
-        0: ((work.left + right) // 2, (work.top + bottom) // 2),
-        1: (min(right, max(work.left, saved_x)), min(bottom, max(work.top, saved_y))),
-        2: (work.left, work.top),
-        3: (right, work.top),
-        4: (work.left, bottom),
-        5: (right, bottom),
-    }
-    x, y = position_coords[position]
-    SetWindowPos(window, None, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010)
 
+def move_window(widget_id: int, x: int, y: int) -> None:
+    SetWindowPos(window_handle(widget_id), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)

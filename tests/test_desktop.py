@@ -59,10 +59,12 @@ class DesktopTests(unittest.TestCase):
         display = self.app._display
         self.assertGreaterEqual(display.winfo_width(), display.winfo_reqwidth())
         self.assertGreaterEqual(display.winfo_height(), display.winfo_reqheight())
-        entry, toggle, reset = self.app._controls.pack_slaves()
+        entry, toggle, reset, menu = self.app._controls.pack_slaves()
         self.assertIs(entry, self.app.entry)
+        self.assertIs(menu, self.app._menu_button)
         for button in (toggle, reset):
             self.assertEqual(str(button.cget("compound")), "none")
+        for button in (toggle, reset, menu):
             self.assertTrue(button.winfo_ismapped())
         play_image = toggle.cget("image")
         toggle.invoke()
@@ -98,11 +100,35 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(self.app.compact)
         self.assertEqual((self.root.winfo_width(), self.root.winfo_height()), full_size)
         self.assertEqual(self.app._clock_font.cget("size"), clock_size)
-        self.assertEqual(str(self.root.cget("menu")), str(self.app._menu))
+        self.assertEqual(str(self.root.cget("menu")), "")
         display = self.app._display
         self.assertEqual(
             controls.winfo_rootx() + controls.winfo_width(), display.winfo_rootx() + display.winfo_width(),
         )
+
+    def test_resizing_in_compact_mode_keeps_the_clock_size_when_the_controls_return(self):
+        self.root.geometry("300x150")
+        self.root.update()
+        self.app.toggle_compact()
+        self.root.update()
+        self.root.geometry("700x260")  # The user drags the compact window larger
+        self.root.update()
+        clock_size = self.app._clock_font.cget("size")
+        compact_height = self.root.winfo_height()
+
+        self.app.save()
+        saved = self.store.load()
+        controls_height = self.app._controls.winfo_reqheight()
+        self.assertEqual((saved.width, saved.height), (700, compact_height + controls_height))
+
+        for compact in (False, True, False):
+            self.app.toggle_compact()
+            self.root.update()
+            self.assertEqual(self.app.compact, compact)
+            self.assertEqual(self.app._clock_font.cget("size"), clock_size)
+            self.assertEqual(self.root.winfo_width(), 700)
+            expected = compact_height if compact else compact_height + controls_height
+            self.assertEqual(self.root.winfo_height(), expected)
 
     def test_clock_fits_both_dimensions_in_full_and_compact_modes(self):
         display = self.app._display
@@ -169,6 +195,41 @@ class DesktopTests(unittest.TestCase):
         self.app.toggle()
         self.assertEqual(self.app._elapsed_text.get(), "00:00:00")
 
+    def test_elapsed_clock_turns_red_after_the_limit_and_counts_overruns(self):
+        from snaptimer.app import ELAPSED_WARNING_COLOR
+
+        self.app.show_options()
+        self.app.options._values["show_elapsed"].set(True)
+        self.app.options._values["auto_restart"].set(True)
+        self.app.options._values["message_enabled"].set(False)
+        self.app.options._elapsed_limit.set("1")
+        self.app.options._accept()
+        self.assertEqual(self.store.load().elapsed_limit, 1)
+        elapsed, overruns = self.app._elapsed_display, self.app._overrun_display
+        self.root.update()
+        self.assertGreaterEqual(overruns.winfo_rooty(), elapsed.winfo_rooty() + elapsed.winfo_height())
+        self.assertLess(abs(self.app._overrun_font.cget("size")), abs(self.app._elapsed_font.cget("size")))
+        normal = str(elapsed.cget("foreground"))
+        self.assertNotEqual(normal, ELAPSED_WARNING_COLOR)
+
+        now = 0
+        self.app.timer._clock = lambda: now
+        self.app.toggle()
+        self.assertEqual(self.app._overrun_text.get(), "0")
+        for now, count in ((1, "1"), (2, "2"), (60, "3")):
+            self.wait_for(lambda count=count: self.app._overrun_text.get() == count)
+        self.assertEqual(str(elapsed.cget("foreground")), normal)
+        now = 61
+        self.wait_for(lambda: str(elapsed.cget("foreground")) == ELAPSED_WARNING_COLOR)
+        self.assertEqual(str(overruns.cget("foreground")), ELAPSED_WARNING_COLOR)
+        self.assertEqual(self.app._overrun_text.get(), "4")
+
+        self.app.reset()
+        self.assertEqual(self.app._overrun_text.get(), "4")
+        self.app.toggle()
+        self.assertEqual(self.app._overrun_text.get(), "0")
+        self.assertEqual(str(elapsed.cget("foreground")), normal)
+
     def test_minimum_width_keeps_a_draggable_caption_and_minimize_button(self):
         from ctypes import addressof, sizeof
         from snaptimer.windows import SendMessage, TitleBarInfo, WM_GETTITLEBARINFOEX, window_bounds, window_handle
@@ -193,6 +254,57 @@ class DesktopTests(unittest.TestCase):
                 ]
                 self.assertGreaterEqual(hits.count(2), 8)  # HTCAPTION
                 self.assertIn(8, hits)  # HTMINBUTTON
+                self.assertTrue(info.states[3] & 0x1)  # The maximize button is unavailable.
+
+    def test_command_menu_offers_every_window_command(self):
+        from snaptimer.timer import State
+
+        menu = self.app.command_menu()
+        self.addCleanup(menu.destroy)
+        labels = [
+            menu.entrycget(index, "label") for index in range(menu.index("end") + 1)
+            if menu.type(index) == "command"
+        ]
+        self.assertEqual(
+            labels, ["Start", "Reset", "Compact mode", "Options…", "Save settings", "About", "Exit"],
+        )
+        menu.invoke(0)
+        self.assertEqual(self.app.timer.state, State.RUNNING)
+        self.assertEqual(self.app.command_menu().entrycget(0, "label"), "Pause")
+        menu.invoke(menu.index("Compact mode"))
+        self.assertTrue(self.app.compact)
+        self.assertEqual(self.app.command_menu().entrycget("Show controls", "label"), "Show controls")
+
+    def test_moving_to_a_monitor_with_another_scale_rescales_fonts_and_window(self):
+        from tkinter import font
+
+        self.root.geometry("300x150")
+        self.root.update()
+        self.app._sync_dpi()
+        dpi = self.app._dpi
+        default = font.nametofont("TkDefaultFont")
+        before = -int(default.actual("size")) if int(default.actual("size")) < 0 else None
+        size = (self.root.winfo_width(), self.root.winfo_height())
+        with patch("snaptimer.app.window_dpi", return_value=round(dpi * 1.5)):
+            self.app._sync_dpi()
+            self.root.update()
+        self.assertEqual(self.app._dpi, round(dpi * 1.5))
+        pixels = -int(default.cget("size"))
+        self.assertAlmostEqual(pixels, self.app._base_font_pixels["TkDefaultFont"] * 1.5 * self.app._base_dpi / dpi,
+                               delta=1)
+        if before is not None:
+            self.assertGreater(pixels, before)
+        self.assertAlmostEqual(self.root.winfo_width(), size[0] * 1.5, delta=2)
+        self.assertAlmostEqual(self.root.winfo_height(), size[1] * 1.5, delta=2)
+        self.app.save()
+        saved = self.store.load()
+        self.assertAlmostEqual(saved.width, size[0] * dpi / self.app._base_dpi, delta=2)
+        self.assertAlmostEqual(saved.height, size[1] * dpi / self.app._base_dpi, delta=2)
+        with patch("snaptimer.app.window_dpi", return_value=dpi):
+            self.app._sync_dpi()
+            self.root.update()
+        self.assertAlmostEqual(self.root.winfo_width(), size[0], delta=2)
+        self.assertAlmostEqual(self.root.winfo_height(), size[1], delta=2)
 
     def test_countdown_options_alarm_and_automatic_restart(self):
         from snaptimer.timer import State
@@ -294,22 +406,22 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(tray.notify("SnapTimer test", "Test notification"))
 
     def test_audio_and_settings_changes_keep_active_timer_running(self):
-        from snaptimer.app import TICKING_SOUND
+        from snaptimer.soundtrack import TICKING_SOUND
         from snaptimer.timer import State
 
         self.app._entry_text.set("59")
         self.app.toggle()
         self.app.apply_settings(replace(self.app.settings, ticking=True, seconds_mode=False, hide_seconds=True))
-        self.assertEqual(self.app.audio._current, (TICKING_SOUND, True))
+        self.assertEqual(self.app.sound.audio.current, (TICKING_SOUND, True))
         self.assertEqual(self.app.timer.state, State.RUNNING)
         self.assertLessEqual(self.app.timer.seconds, 59)
         self.assertEqual(self.app._time_text.get(), "00:00")
         self.app.reset()
-        self.assertIsNone(self.app.audio._current)
+        self.assertIsNone(self.app.sound.audio.current)
         self.assertEqual(self.app.timer.seconds, 59 * 60)
 
     def test_automatic_restart_lets_the_wav_finish_before_ticking_resumes(self):
-        from snaptimer.app import TICKING_SOUND
+        from snaptimer.soundtrack import TICKING_SOUND
         from snaptimer.settings import ASSETS
         from snaptimer.timer import State
 
@@ -322,14 +434,14 @@ class DesktopTests(unittest.TestCase):
         self.app.timer._clock = lambda: now
         self.app.toggle()
         now = 1
-        self.wait_for(lambda: self.app.audio._current == (ASSETS / wav, False))
+        self.wait_for(lambda: self.app.sound.audio.current == (ASSETS / wav, False))
         self.assertEqual(self.app.timer.state, State.RUNNING)
         self.assertIsNone(self.app.alarm)
         self.app.apply_settings(replace(self.app.settings, ticking=True))
-        self.assertEqual(self.app.audio._current, (ASSETS / wav, False))
-        self.assertTrue(self.app._ticking_pending)
-        self.wait_for(lambda: self.app.audio._current == (TICKING_SOUND, True))
-        self.assertFalse(self.app._ticking_pending)
+        self.assertEqual(self.app.sound.audio.current, (ASSETS / wav, False))
+        self.assertTrue(self.app.sound.ticking_pending)
+        self.wait_for(lambda: self.app.sound.audio.current == (TICKING_SOUND, True))
+        self.assertFalse(self.app.sound.ticking_pending)
 
     def test_countdown_music_loops_and_follows_numbered_intervals(self):
         from snaptimer.music import numbered_tracks
@@ -342,8 +454,8 @@ class DesktopTests(unittest.TestCase):
         copyfile(ASSETS / "sounds" / "alarm_03.wav", second)
         copyfile(ASSETS / "sounds" / "siren.wav", first)
         copyfile(first, folder / "unnumbered.wav")
-        self.app._tracks = numbered_tracks(folder)
-        self.assertEqual(self.app._tracks, (first, second))
+        self.app.sound.tracks = numbered_tracks(folder)
+        self.assertEqual(self.app.sound.tracks, (first, second))
 
         self.app.apply_settings(replace(self.app.settings, auto_restart=True, message_enabled=False))
         self.app.show_options()
@@ -352,26 +464,26 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(self.store.load().music_enabled)
         now = 0
         self.app.timer._clock = lambda: now
-        with patch.object(self.app.music, "_command", wraps=self.app.music._command) as command:
+        with patch.object(self.app.sound.music, "_command", wraps=self.app.sound.music._command) as command:
             self.app.toggle()
-            self.assertEqual(self.app.music.path, first)
+            self.assertEqual(self.app.sound.music.path, first)
             self.app.toggle()
             self.assertEqual(self.app.timer.state, State.PAUSED)
-            self.assertEqual(self.app.music.mode, "paused")
+            self.assertEqual(self.app.sound.music.mode, "paused")
             self.app.toggle()
-            self.assertEqual(self.app.music.mode, "playing")
+            self.assertEqual(self.app.sound.music.mode, "playing")
             self.wait_for(lambda: sum(call.args[0].startswith("play ") for call in command.call_args_list) == 2)
-        self.assertEqual(self.app.music.path, first)
+        self.assertEqual(self.app.sound.music.path, first)
         now = 1
-        self.wait_for(lambda: self.app.music.path == second)
+        self.wait_for(lambda: self.app.sound.music.path == second)
         now = 2
-        self.wait_for(lambda: self.app.music.path == first)
+        self.wait_for(lambda: self.app.sound.music.path == first)
         self.app.reset()
-        self.assertIsNone(self.app.music.path)
+        self.assertIsNone(self.app.sound.music.path)
         self.app.toggle()
-        self.assertEqual(self.app.music.path, first)
+        self.assertEqual(self.app.sound.music.path, first)
         self.app.apply_settings(replace(self.app.settings, music_enabled=False))
-        self.assertIsNone(self.app.music.path)
+        self.assertIsNone(self.app.sound.music.path)
         self.assertEqual(self.app.timer.state, State.RUNNING)
 
     def test_music_waits_for_the_full_wav_alarm_before_the_next_interval(self):
@@ -380,7 +492,7 @@ class DesktopTests(unittest.TestCase):
 
         first = ASSETS / "sounds" / "siren.wav"
         second = ASSETS / "sounds" / "teapot.wav"
-        self.app._tracks = (first, second)
+        self.app.sound.tracks = (first, second)
         self.app.apply_settings(replace(
             self.app.settings, auto_restart=True, message_enabled=False, audio_file_enabled=True,
             audio_file=str(Path("sounds") / "alarm_03.wav"), loop_audio=True, music_enabled=True,
@@ -388,13 +500,13 @@ class DesktopTests(unittest.TestCase):
         now = 0
         self.app.timer._clock = lambda: now
         self.app.toggle()
-        self.assertEqual(self.app.music.path, first)
+        self.assertEqual(self.app.sound.music.path, first)
         now = 1
-        self.wait_for(lambda: self.app._interval_alarm.mode == "playing")
-        self.assertIsNone(self.app.music.path)
+        self.wait_for(lambda: self.app.sound.interval_alarm.mode == "playing")
+        self.assertIsNone(self.app.sound.music.path)
         self.assertEqual(self.app.timer.state, State.FINISHED)
-        self.wait_for(lambda: self.app.music.path == second)
-        self.assertEqual(self.app._interval_alarm.mode, "closed")
+        self.wait_for(lambda: self.app.sound.music.path == second)
+        self.assertEqual(self.app.sound.interval_alarm.mode, "closed")
         self.assertEqual(self.app.timer.state, State.RUNNING)
         self.assertEqual(self.app.timer.seconds, 1)
 

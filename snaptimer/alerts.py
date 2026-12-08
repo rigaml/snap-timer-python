@@ -13,6 +13,11 @@ class Audio:
         self._current: tuple[Path, bool] | None = None
 
     @property
+    def current(self) -> tuple[Path, bool] | None:
+        """The sound last started and whether it loops, until it is stopped."""
+        return self._current
+
+    @property
     def looping(self) -> bool:
         return self._current is not None and self._current[1]
 

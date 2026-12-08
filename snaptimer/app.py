@@ -2,29 +2,63 @@
 
 from dataclasses import replace
 from functools import partial
-from pathlib import Path
 import tkinter as tk
 from tkinter import font, messagebox, ttk
 
 
-from .alerts import Audio, open_file, open_target
-from .music import MediaPlayer, numbered_tracks
+from .alerts import open_file, open_target
+from .music import numbered_tracks
 from .options import DISPLAY_BACKGROUND, DISPLAY_FOREGROUND, Options, font_attributes
-from .settings import ASSETS, RESTART_FRACTIONS, Settings, SettingsStore, color_hex, parse_restart_fraction
+from .settings import (
+    ASSETS, RESTART_FRACTIONS, Position, Settings, SettingsStore, color_hex, parse_restart_fraction,
+)
+from .soundtrack import SoundError, Soundtrack
 from .timer import MAX_DURATION, State, Timer, format_time
 from .windows import (
-    GetDoubleClickTime, SetForegroundWindow, Tray, minimum_caption_width, place_window,
-    pointer_over_window, window_bounds, window_handle, window_monitor,
+    GetDoubleClickTime, SetForegroundWindow, Tray, cursor_position, disable_maximize_button,
+    minimum_caption_width, move_window, pointer_over_window, resize_client, window_bounds,
+    window_dpi, window_handle, window_monitor, work_area,
 )
 
 TITLE = "SnapTimer"
-TICKING_SOUND = ASSETS / "sounds" / "ticking" / "ticking.wav"
+IMAGES = ASSETS / "images"
+TRAY_ICONS = {
+    State.READY: IMAGES / "snaptimer.ico",
+    State.RUNNING: IMAGES / "snaptimer_run.ico",
+    State.PAUSED: IMAGES / "snaptimer_pause.ico",
+    State.FINISHED: IMAGES / "snaptimer_done.ico",
+}
 WEBSITE = "https://dan.hersam.com/software/snaptimer/"
 WINDOW_PADDING = 3
 CLOCK_PADDING = 2
 DEFAULT_CLOCK_POINTS = 38
 MIN_CLOCK_PIXELS = 12
+ELAPSED_WARNING_COLOR = "#ff0000"
+# Font sizes beside the clock, in fifths of the clock size. The two lines together are about
+# as tall as the clock.
+ELAPSED_FIFTHS, OVERRUN_FIFTHS = 3, 2
 PREVIOUS_DEFAULT_SIZE = (324, 212)
+
+
+def place_window(widget_id: int, position: int, saved_x: int, saved_y: int) -> None:
+    """Move a window to a startup position inside the work area of its monitor."""
+    position = Position(position)
+    target = (saved_x, saved_y) if position is Position.REMEMBERED else cursor_position()
+    work = work_area(*target)
+    if work is None:
+        return
+    bounds = window_bounds(widget_id)
+    right = max(work.left, work.right - (bounds.right - bounds.left))
+    bottom = max(work.top, work.bottom - (bounds.bottom - bounds.top))
+    x, y = {
+        Position.CENTERED: ((work.left + right) // 2, (work.top + bottom) // 2),
+        Position.REMEMBERED: (min(right, max(work.left, saved_x)), min(bottom, max(work.top, saved_y))),
+        Position.TOP_LEFT: (work.left, work.top),
+        Position.TOP_RIGHT: (right, work.top),
+        Position.BOTTOM_LEFT: (work.left, bottom),
+        Position.BOTTOM_RIGHT: (right, bottom),
+    }[position]
+    move_window(widget_id, x, y)
 
 
 class SnapTimer:
@@ -35,12 +69,8 @@ class SnapTimer:
         self.root = root
         self.settings = settings
         self.store = store
-        self.timer = Timer(settings.duration * (1 if settings.seconds_mode else 60))
-        self.audio = Audio()
-        self.music = MediaPlayer()
-        self._interval_alarm = MediaPlayer()
-        self._tracks = numbered_tracks(ASSETS / "music")
-        self._track_index = 0
+        self.timer = Timer(settings.duration * settings.unit_seconds)
+        self.sound = Soundtrack(numbered_tracks(ASSETS / "music"))
         self.options = None
         self.alarm = None
         self.tray = None
@@ -48,7 +78,6 @@ class SnapTimer:
         self._closing = False
         self._click_job = None
         self._poll_job = None
-        self._ticking_pending = False
         self._last_display = None
         self._duration = settings.duration
         self._window_position = (settings.x, settings.y)
@@ -59,11 +88,17 @@ class SnapTimer:
         self._clock_measurements: dict[tuple[int, str], tuple[int, int]] = {}
         self._time_text = tk.StringVar(root)
         self._elapsed_text = tk.StringVar(root)
+        self._overrun_text = tk.StringVar(root, "0")
+        self._elapsed_warning = False
         self._entry_text = tk.StringVar(root, str(settings.duration))
+        # Tk sizes everything for the DPI it starts with. Sizes are saved in those units and
+        # scaled to the DPI of the monitor the window is on.
+        self._base_dpi = self._dpi = root.winfo_fpixels("1i")
+        self._base_font_pixels = {name: self._font_pixels(name) for name in font.names(root)}
 
         root.withdraw()
         root.title(TITLE)
-        root.iconbitmap(default=str(ASSETS / "images" / "snaptimer.ico"))
+        root.iconbitmap(default=str(IMAGES / "snaptimer.ico"))
         root.protocol("WM_DELETE_WINDOW", self.close)
         self._build_window()
         self._render()
@@ -78,13 +113,16 @@ class SnapTimer:
         ))
         self._apply_window_bindings()
         root.deiconify()
+        disable_maximize_button(root.winfo_id())
         root.update_idletasks()
+        self._base_size = (root.winfo_width(), root.winfo_height())
         place_window(root.winfo_id(), settings.position, settings.x, settings.y)
+        self._sync_dpi()
         self._remember_position()
         self._pointer_inside = pointer_over_window(root.winfo_id())
 
         try:
-            self.tray = Tray(self._tray_activated, self._tray_menu)
+            self.tray = Tray(self._tray_activated, self._tray_menu, TRAY_ICONS, TITLE)
         except OSError:
             # The main window remains usable if Explorer has no notification area.
             pass
@@ -101,6 +139,7 @@ class SnapTimer:
         frame.pack(fill="both", expand=True)
         self._clock_font = font.Font(self.root)
         self._elapsed_font = font.Font(self.root)
+        self._overrun_font = font.Font(self.root)
         self._measure_font = font.Font(self.root)
         self._clock_area = ttk.Frame(frame)
         self._clock_area.pack_propagate(False)
@@ -110,10 +149,19 @@ class SnapTimer:
             borderwidth=0, highlightthickness=0, padx=CLOCK_PADDING, pady=CLOCK_PADDING,
         )
         self._display.pack(side="left", fill="both", expand=True)
+        # Elapsed session time, with the number of automatic restarts beneath it.
+        self._elapsed_column = tk.Frame(self._clock_area, borderwidth=0, highlightthickness=0)
         self._elapsed_display = tk.Label(
-            self._clock_area, textvariable=self._elapsed_text, font=self._elapsed_font,
-            borderwidth=0, highlightthickness=0, padx=CLOCK_PADDING, pady=CLOCK_PADDING,
+            self._elapsed_column, textvariable=self._elapsed_text, font=self._elapsed_font,
+            borderwidth=0, highlightthickness=0, padx=CLOCK_PADDING, pady=0,
         )
+        self._overrun_display = tk.Label(
+            self._elapsed_column, textvariable=self._overrun_text, font=self._overrun_font,
+            borderwidth=0, highlightthickness=0, padx=CLOCK_PADDING, pady=0,
+        )
+        # Equal extra space above and below keeps the pair centered beside the clock.
+        self._elapsed_display.pack(side="top", expand=True, anchor="s", pady=(CLOCK_PADDING, 0))
+        self._overrun_display.pack(side="top", expand=True, anchor="n", pady=(0, CLOCK_PADDING))
 
         self._controls = ttk.Frame(frame, padding=(0, 3, 0, 0))
         self._controls.pack(anchor="e")
@@ -132,7 +180,7 @@ class SnapTimer:
         self._restart_fraction.bind("<KP_Enter>", self._restart_fraction_entered)
         self._restart_fraction.bind("<Control-Return>", partial(self._key_action, self.toggle))
         self._control_images = {
-            name: tk.PhotoImage(master=self.root, file=ASSETS / "images" / f"control_{icon}.png")
+            name: tk.PhotoImage(master=self.root, file=IMAGES / f"control_{icon}.png")
             for name, icon in (("Start", "play"), ("Pause", "pause"), ("Reset", "stop"))
         }
         self._toggle_button = ttk.Button(
@@ -144,28 +192,14 @@ class SnapTimer:
             self._controls, text="Reset", image=self._control_images["Reset"],
             compound="none", style="Toolbutton", command=self.reset,
         ).pack(side="left")
+        # The commands live in this menu instead of a menu bar, which keeps the window short.
+        self._menu_button = ttk.Button(
+            self._controls, text="⋯", width=2, style="Toolbutton", command=self._show_menu_below_button,
+        )
+        self._menu_button.pack(side="left")
         self._sync_restart_control()
 
-        self._menu = tk.Menu(self.root, tearoff=False)
-        self._file_menu = tk.Menu(self._menu, tearoff=False)
-        self._file_menu.add_command(label="Start", command=self.toggle, accelerator="Ctrl+Enter", underline=0)
-        self._file_menu.add_command(label="Reset", command=self.reset, accelerator="Ctrl+R", underline=0)
-        self._file_menu.add_separator()
-        self._file_menu.add_command(label="Exit", command=self.close, accelerator="Ctrl+Q", underline=1)
-        self._menu.add_cascade(label="File", menu=self._file_menu, underline=0)
-        edit = tk.Menu(self._menu, tearoff=False)
-        edit.add_command(label="Options…", command=self.show_options, accelerator="Ctrl+T", underline=0)
-        edit.add_command(label="Save Settings", command=self.save, accelerator="Ctrl+S", underline=0)
-        self._menu.add_cascade(label="Edit", menu=edit, underline=0)
-        view = tk.Menu(self._menu, tearoff=False)
-        view.add_command(label="Compact mode", command=self.toggle_compact, accelerator="Ctrl+M", underline=0)
-        self._menu.add_cascade(label="View", menu=view, underline=0)
-        help_menu = tk.Menu(self._menu, tearoff=False)
-        help_menu.add_command(label="About", command=self.show_about, underline=0)
-        self._menu.add_cascade(label="Help", menu=help_menu, underline=0)
-        self.root.configure(menu=self._menu)
-
-        for display in (self._display, self._elapsed_display):
+        for display in (self._display, self._elapsed_column, self._elapsed_display, self._overrun_display):
             display.bind("<Button-1>", self._schedule_click)
             display.bind("<Double-Button-1>", self._double_click)
             display.bind("<Button-3>", self._display_menu)
@@ -263,12 +297,10 @@ class SnapTimer:
 
     def _set_preset(self, duration: int) -> None:
         self._duration = duration
-        self.timer.preset = duration * (1 if self.settings.seconds_mode else 60)
+        self.timer.preset = duration * self.settings.unit_seconds
         if self.timer.state is not State.RUNNING:
             self.timer.reset()
-            self._stop_sound()
-            self.music.close()
-            self._interval_alarm.close()
+            self.sound.stop_all()
             self._render()
 
     def _accept_entry(self) -> bool:
@@ -293,7 +325,7 @@ class SnapTimer:
                 self._finish()
                 return
             self.timer.pause()
-            self._stop_sound()
+            self.sound.stop_sound()
             self._sync_music()
         elif self._accept_entry() and self._commit_restart_fraction(report=True):
             self._start()
@@ -301,13 +333,13 @@ class SnapTimer:
 
     def _start(self, *, after_alarm=False) -> None:
         if after_alarm:
-            self.timer.restart_after_alarm(parse_restart_fraction(self.settings.restart_fraction))
-            self._track_index += 1
+            self.timer.restart_after_alarm(self.settings.restart_ratio)
+            self.sound.next_track()
         else:
-            self._stop_sound()
-            self._interval_alarm.close()
+            self.sound.stop_sound()
+            self.sound.interval_alarm.close()
             if self.timer.state is not State.PAUSED:
-                self._track_index = 0
+                self.sound.first_track()
             self.timer.start()
         self._sync_ticking()
         self._sync_music()
@@ -315,25 +347,27 @@ class SnapTimer:
     def reset(self) -> None:
         if self.options or self.alarm or not self._accept_entry():
             return
-        self._stop_sound()
-        self.music.close()
-        self._interval_alarm.close()
+        self.sound.stop_all()
         self.timer.reset()
         self._render()
 
     def _tick(self) -> None:
+        # Tk has no events for these, so poll: tray clicks queued by the native window,
+        # countdown expiry, the end of a WAV or music track, and the pointer leaving the window.
         if self.tray:
             self.tray.dispatch()
         if self._closing:
             return
         if self.timer.advance():
             self._finish()
-        elif self._interval_alarm.path is not None:
+        elif self.sound.waiting_for_alarm:
             self._after_alarm()
-        elif self._ticking_pending:
+        elif self.sound.ticking_pending:
             self._sync_ticking()
-        if self.timer.state is State.RUNNING and self.music.path is not None:
-            self._sync_music()
+        if self.timer.state is State.RUNNING and self.sound.music.path is not None:
+            self._sync_music()  # Loops the track when it reaches its end.
+        if self.root.state() == "normal":
+            self._sync_dpi()  # The window moved to a monitor with another scale, or the scale changed.
         self._render()
         self._update_compact_mode()
         self._poll_job = self.root.after(75, self._tick)
@@ -343,11 +377,16 @@ class SnapTimer:
         time_text = format_time(self.timer.seconds, self.settings.hide_seconds)
         clock_width_changed = len(time_text) != len(self._time_text.get())
         if self.settings.show_elapsed:
-            elapsed = format_time(self.timer.session_seconds, self.settings.hide_seconds)
-            previous = self._elapsed_text.get()
-            if elapsed != previous:
-                self._elapsed_text.set(elapsed)
-                clock_width_changed |= len(elapsed) != len(previous)
+            session_seconds = self.timer.session_seconds
+            for variable, text in (
+                (self._elapsed_text, format_time(session_seconds, self.settings.hide_seconds)),
+                (self._overrun_text, str(self.timer.overruns)),
+            ):
+                previous = variable.get()
+                if text != previous:
+                    variable.set(text)
+                    clock_width_changed |= len(text) != len(previous)
+            self._show_elapsed_warning(session_seconds > self.settings.elapsed_limit * 60)
         if state is State.RUNNING:
             caption = f"{time_text} - {TITLE}"
         else:
@@ -358,7 +397,6 @@ class SnapTimer:
             button = "Pause" if state is State.RUNNING else "Start"
             self._time_text.set(time_text)
             self._toggle_button.configure(text=button, image=self._control_images[button])
-            self._file_menu.entryconfigure(0, label=button)
             self.root.title(caption)
         if clock_width_changed:
             self._fit_clock()
@@ -366,8 +404,8 @@ class SnapTimer:
             self.tray.update(state, time_text if state is State.RUNNING else TITLE)
 
     def _finish(self) -> None:
-        self._stop_sound()
-        self.music.close()
+        self.sound.stop_sound()
+        self.sound.music.close()
         self._render()
         for key in ("audio_file", "run_app", "tray_message", "message"):
             if getattr(self.settings, f"{key}_enabled"):
@@ -377,13 +415,11 @@ class SnapTimer:
     def _after_alarm(self) -> None:
         if self.alarm is not None or self._closing:
             return
-        if self._interval_alarm.path is not None:
-            try:
-                if self._interval_alarm.mode == "playing":
-                    return
-            except RuntimeError as error:
-                messagebox.showerror("SnapTimer Alarm", str(error), parent=self.options or self.root)
-            self._interval_alarm.close()
+        try:
+            if self.sound.interval_alarm_playing():
+                return
+        except RuntimeError as error:
+            messagebox.showerror("SnapTimer Alarm", str(error), parent=self.options or self.root)
         if self.settings.auto_restart and self.timer.state is State.FINISHED:
             self._start(after_alarm=True)
             self._render()
@@ -393,15 +429,10 @@ class SnapTimer:
         try:
             if key == "audio_file":
                 path = self.store.resolve_file(value)
-                if (
-                    not preview and settings.auto_restart and settings.music_enabled and self._tracks
-                    and self.timer.preset > 0 and not (settings.loop_audio and settings.message_enabled)
-                ):
-                    # Wait for one full play before starting the next track. A looping alarm
-                    # with a message box already has a dismissal that ends playback.
-                    self._interval_alarm.play(path)
+                if preview:
+                    self.sound.preview(path)
                 else:
-                    self.audio.play(path, loop=settings.loop_audio and not preview)
+                    self.sound.play_alarm(path, settings, countdown=self.timer.preset > 0)
             elif key == "run_app":
                 open_file(self.store.resolve_file(value))
             elif key == "tray_message":
@@ -439,7 +470,7 @@ class SnapTimer:
         dialog.bind("<Escape>", lambda event: button.invoke())
         dialog.deiconify()
         dialog.update_idletasks()
-        place_window(dialog.winfo_id(), 0, 0, 0)
+        place_window(dialog.winfo_id(), Position.CENTERED, 0, 0)
         dialog.grab_set()
         dialog.lift()
         SetForegroundWindow(window_handle(dialog.winfo_id()))
@@ -450,41 +481,20 @@ class SnapTimer:
         self.alarm = None
         if previous_grab is not None and previous_grab.winfo_exists():
             previous_grab.grab_set()
-        self._stop_sound()
+        self.sound.stop_sound()
         self._after_alarm()
 
-    def _stop_sound(self, path: Path | None = None) -> None:
-        self._ticking_pending = False
-        try:
-            self.audio.stop(path)
-        except RuntimeError:
-            pass
-
     def _sync_ticking(self) -> None:
-        self._ticking_pending = False
-        if self.timer.state is not State.RUNNING:
-            return
-        if not self.settings.ticking:
-            self._stop_sound(TICKING_SOUND)
-        elif not self.audio.looping:
-            try:
-                self._ticking_pending = not self.audio.play(TICKING_SOUND, loop=True, interrupt=False)
-            except (OSError, RuntimeError):
-                self.root.bell()
+        try:
+            self.sound.sync_ticking(self.timer.state is State.RUNNING, self.settings.ticking)
+        except (OSError, RuntimeError):
+            self.root.bell()
 
     def _sync_music(self) -> None:
-        if not self.settings.music_enabled or not self._tracks or self.timer.stopwatch:
-            self.music.close()
-            return
-        track = self._tracks[self._track_index % len(self._tracks)]
         try:
-            if self.timer.state is State.RUNNING:
-                self.music.play(track)
-            elif self.timer.state is State.PAUSED:
-                self.music.pause()
-        except (OSError, RuntimeError) as error:
-            self.music.close()
-            messagebox.showerror("SnapTimer Music", f"{track.name}\n\n{error}", parent=self.options or self.root)
+            self.sound.sync_music(self.timer.state, self.timer.stopwatch, self.settings.music_enabled)
+        except SoundError as error:
+            messagebox.showerror("SnapTimer Music", str(error), parent=self.options or self.root)
 
     def _schedule_click(self, _event) -> str:
         if self.settings.click_time:
@@ -508,17 +518,41 @@ class SnapTimer:
             self.toggle()
         return "break"
 
-    def _display_menu(self, event) -> None:
+    def command_menu(self) -> tk.Menu:
+        """Every window command, for the ⋯ button and right-clicking the time."""
         menu = tk.Menu(self.root, tearoff=False)
-        menu.add_command(label="Show controls" if self.compact else "Compact mode", command=self.toggle_compact)
-        menu.add_command(label=self._toggle_button.cget("text"), command=self.toggle)
-        menu.add_command(label="Reset", command=self.reset)
-        menu.add_command(label="Options…", command=self.show_options)
+        for item in (
+            (self._toggle_button.cget("text"), self.toggle, "Enter"),
+            ("Reset", self.reset, "Ctrl+R"),
+            None,
+            ("Show controls" if self.compact else "Compact mode", self.toggle_compact, "Ctrl+M"),
+            ("Options…", self.show_options, "Ctrl+T"),
+            ("Save settings", self.save, "Ctrl+S"),
+            None,
+            ("About", self.show_about, ""),
+            ("Exit", self.close, "Esc"),
+        ):
+            if item is None:
+                menu.add_separator()
+            else:
+                label, command, accelerator = item
+                menu.add_command(label=label, command=command, accelerator=accelerator)
+        return menu
+
+    def _show_menu(self, x: int, y: int) -> None:
+        menu = self.command_menu()
         try:
-            menu.tk_popup(event.x_root, event.y_root)
+            menu.tk_popup(x, y)
         finally:
             menu.grab_release()
             self.root.after_idle(menu.destroy)
+
+    def _show_menu_below_button(self) -> None:
+        button = self._menu_button
+        self._show_menu(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+
+    def _display_menu(self, event) -> None:
+        self._show_menu(event.x_root, event.y_root)
 
     def _tray_activated(self) -> None:
         if self.root.state() == "withdrawn":
@@ -560,30 +594,62 @@ class SnapTimer:
         if self.root.state() == "normal":
             bounds = window_bounds(self.root.winfo_id())
             self._window_position = (bounds.left, bounds.top)
-            if not self.compact:
-                self._full_size = (self.root.winfo_width(), self.root.winfo_height())
+            self._full_size = (self.root.winfo_width(), self.root.winfo_height())
+            if self.compact:
+                # The size the window has with its controls, around the clock as it is now.
+                self._full_size = (self._full_size[0], self._full_size[1] + self._controls.winfo_reqheight())
 
     def _restore_size(self, size: tuple[int, int]) -> None:
         min_width, min_height = self.root.minsize()
         width = min(max(size[0], min_width), self.root.winfo_screenwidth())
         height = min(max(size[1], min_height), self.root.winfo_screenheight())
-        self.root.geometry(f"{width}x{height}")
+        if not self.root.winfo_viewable() or not resize_client(self.root.winfo_id(), width, height):
+            self.root.geometry(f"{width}x{height}")
+
+    def _font_pixels(self, name: str) -> int:
+        size = int(font.nametofont(name, self.root).actual("size"))
+        return -size if size < 0 else round(size * self._base_dpi / 72)
+
+    def _sync_dpi(self) -> None:
+        """Scale Tk's fonts and the window to the DPI of the monitor the window is on."""
+        dpi = window_dpi(self.root.winfo_id()) if self.root.winfo_viewable() else None
+        if not dpi:
+            return
+        if dpi == self._dpi:
+            # Windows keeps the outer size when the window changes monitors, so the client size
+            # changes with the frame. Keep the size from before that, in Tk's starting units.
+            self._base_size = tuple(
+                value * self._base_dpi / dpi for value in (self.root.winfo_width(), self.root.winfo_height())
+            )
+            return
+        width, height = self._base_size
+        self._dpi = dpi
+        self.root.tk.call("tk", "scaling", dpi / 72)
+        for name, pixels in self._base_font_pixels.items():
+            font.nametofont(name, self.root).configure(size=-max(1, round(pixels * dpi / self._base_dpi)))
+        self._caption_width = 0
+        self.root.update_idletasks()
+        self._update_minimum_size()
+        scale = dpi / self._base_dpi
+        self._restore_size((round(width * scale), round(height * scale)))
 
     def _apply_appearance(self) -> None:
         settings = self.settings
         self.root.attributes("-topmost", settings.always_on_top)
-        for clock_font in (self._clock_font, self._elapsed_font):
+        for clock_font in (self._clock_font, self._elapsed_font, self._overrun_font):
             clock_font.configure(**font_attributes(settings.font_name, clock_font.cget("size"), settings.font_style))
         self._measure_font.configure(**font_attributes(settings.font_name, -MIN_CLOCK_PIXELS, settings.font_style))
         self._clock_measurements.clear()
         bg = color_hex(settings.background_color, DISPLAY_BACKGROUND)
         fg = color_hex(settings.font_color, DISPLAY_FOREGROUND)
         self._display.configure(background=bg, foreground=fg)
-        self._elapsed_display.configure(background=bg, foreground=fg)
+        for widget in (self._elapsed_column, self._elapsed_display, self._overrun_display):
+            widget.configure(background=bg)
+        self._show_elapsed_warning(self._elapsed_warning, force=True)
         if settings.show_elapsed:
-            self._elapsed_display.pack(side="right", fill="y")
+            self._elapsed_column.pack(side="right", fill="y")
         else:
-            self._elapsed_display.pack_forget()
+            self._elapsed_column.pack_forget()
         width, height = self._clock_size(-MIN_CLOCK_PIXELS)
         self._clock_area.configure(width=width, height=height)
         self.root.update_idletasks()
@@ -601,18 +667,35 @@ class SnapTimer:
             )
         return self._clock_measurements[key]
 
+    def _show_elapsed_warning(self, warning: bool, *, force: bool = False) -> None:
+        """Color the elapsed time and overrun count red once the session passes the limit."""
+        if warning == self._elapsed_warning and not force:
+            return
+        self._elapsed_warning = warning
+        color = (
+            ELAPSED_WARNING_COLOR if warning
+            else color_hex(self.settings.font_color, DISPLAY_FOREGROUND)
+        )
+        for label in (self._elapsed_display, self._overrun_display):
+            label.configure(foreground=color)
+
     @staticmethod
-    def _elapsed_size(size: int) -> int:
-        smaller = max(1, abs(size) * 3 // 5)
+    def _scaled_size(size: int, fifths: int) -> int:
+        smaller = max(1, abs(size) * fifths // 5)
         return -smaller if size < 0 else smaller
 
     def _clock_size(self, size: int) -> tuple[int, int]:
         width, height = self._measure_clock(size, self._time_text.get())
         padding = 2 * CLOCK_PADDING
         if self.settings.show_elapsed:
-            elapsed_width, elapsed_height = self._measure_clock(self._elapsed_size(size), self._elapsed_text.get())
-            width += elapsed_width + padding
-            height = max(height, elapsed_height)
+            elapsed_width, elapsed_height = self._measure_clock(
+                self._scaled_size(size, ELAPSED_FIFTHS), self._elapsed_text.get(),
+            )
+            overrun_width, overrun_height = self._measure_clock(
+                self._scaled_size(size, OVERRUN_FIFTHS), self._overrun_text.get(),
+            )
+            width += max(elapsed_width, overrun_width) + padding
+            height = max(height, elapsed_height + overrun_height)
         return width + padding, height + padding
 
     def _default_clock_area(self) -> tuple[int, int]:
@@ -637,8 +720,10 @@ class SnapTimer:
         size = -max(1, high)
         if size != self._clock_font.cget("size"):
             self._clock_font.configure(size=size)
-        if self.settings.show_elapsed and self._elapsed_size(size) != self._elapsed_font.cget("size"):
-            self._elapsed_font.configure(size=self._elapsed_size(size))
+        if self.settings.show_elapsed:
+            for side_font, fifths in ((self._elapsed_font, ELAPSED_FIFTHS), (self._overrun_font, OVERRUN_FIFTHS)):
+                if self._scaled_size(size, fifths) != side_font.cget("size"):
+                    side_font.configure(size=self._scaled_size(size, fifths))
 
     def _update_minimum_size(self) -> None:
         widget_id = self.root.winfo_id()
@@ -674,29 +759,23 @@ class SnapTimer:
         if compact == self.compact:
             return
         self._remember_position()
-        size = self._full_size
+        # Keep the clock area at its current size, so the clock text keeps the size the user
+        # gave it by resizing the window in either mode. Only the controls come and go.
+        width = self.root.winfo_width()
+        clock_height = self._clock_area.winfo_height() + 2 * WINDOW_PADDING
+        size = (width, clock_height if compact else clock_height + self._controls.winfo_reqheight())
         self.compact = compact
         if compact:
-            compact_size = (
-                self.root.winfo_width(),
-                self._clock_area.winfo_height() + 2 * WINDOW_PADDING,
-            )
             self._full_focus = self.root.focus_lastfor()
-            self.root.configure(menu="")
             self._controls.pack_forget()
             self.root.focus_set()
         else:
-            self.root.configure(menu=self._menu)
             self._controls.pack(anchor="e")
         self.root.update_idletasks()
         self._update_minimum_size()
-        if compact:
-            self._restore_size(compact_size)
-        else:
-            if size is not None:
-                self._restore_size(size)
-            if self._full_focus is not None:
-                self._full_focus.focus_set()
+        self._restore_size(size)
+        if not compact and self._full_focus is not None:
+            self._full_focus.focus_set()
 
     def show_options(self) -> None:
         if self.alarm:
@@ -750,7 +829,10 @@ class SnapTimer:
         self._accept_restart_fraction()
         self._remember_position()
         x, y = self._window_position
-        width, height = self._full_size or (self.settings.width, self.settings.height)
+        width, height = self.settings.width, self.settings.height
+        if self._full_size is not None:
+            # Save the size in the units Tk starts with, so it suits whichever monitor comes next.
+            width, height = (round(value * self._base_dpi / self._dpi) for value in self._full_size)
         try:
             self.store.save(replace(self.settings, duration=self._duration, x=x, y=y, width=width, height=height))
         except (OSError, ValueError) as error:
@@ -764,9 +846,7 @@ class SnapTimer:
         for job in (self._poll_job, self._click_job):
             if job is not None:
                 self.root.after_cancel(job)
-        self._stop_sound()
-        self.music.close()
-        self._interval_alarm.close()
+        self.sound.stop_all()
         if self.settings.auto_save:
             self.save()
         if self.tray:

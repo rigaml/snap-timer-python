@@ -23,6 +23,9 @@ class Timer:
         self.preset = preset
         self._session_started: float | None = None
         self._stopped_session_seconds = 0
+        # Automatic restarts in the session. Like session_seconds, it stays after a reset
+        # and starts again at zero with the next session.
+        self.overruns = 0
         self.reset()
 
     @property
@@ -65,6 +68,7 @@ class Timer:
         now = self._clock()
         if self.state is State.READY:
             self._session_started = now
+            self.overruns = 0
         self._start_interval(now)
 
     def _start_interval(self, now: float) -> None:
@@ -74,6 +78,7 @@ class Timer:
     def restart_after_alarm(self, fraction: Fraction) -> None:
         if self.state is not State.FINISHED:
             return
+        self.overruns += 1
         if fraction < 1 and self.preset == self._series_preset:
             self._reset_interval(max(MIN_RESTART_SECONDS, floor(self._duration * fraction)))
         else:

@@ -18,17 +18,18 @@ The source has no third-party runtime dependencies. Both launchers accept a dura
 
 ## Use the timer
 
-- Enter 0 for a stopwatch or 1–5999 for a countdown. Use **Up** and **Down** to change the value by five. Set seconds mode in **Edit → Options → General** to enter seconds.
+- Enter 0 for a stopwatch or 1–5999 for a countdown. Use **Up** and **Down** to change the value by five. Set seconds mode in **⋯ → Options → General** to enter seconds.
+- Click **⋯** beside the controls, or right-click the time, for every command: Start/Pause, Reset, Compact mode, Options, Save settings, About, and Exit.
 - Press **Enter** to start or pause. Click the time to start or pause and double-click to reset. **Ctrl+R** also resets. **Esc** closes the app.
-- Enable **Show elapsed time** in **Edit → Options → General** to see a smaller clock to the right of the countdown. It counts from the first Start through pauses and automatic restarts. Stop/Reset freezes that total and the next Start begins at zero.
-- Enable **Restart the countdown after the alarm** in **Edit → Options → General** to show the restart fraction beside the duration. Choose **None** to repeat the original duration, pick **1/2**, **1/3**, **1/4**, or **1/5**, or enter a decimal greater than 0 and at most 1. Press **Enter** or leave the field to apply it. Each shortened restart uses that fraction of the previous duration, rounded down to a whole second with a one-minute minimum. Reset returns to the starting duration.
-- Use **Edit → Options** to select message, Windows notification, WAV, and program/file alarms. Use **Test** beside each alarm to try it immediately. Windows controls where notification icons appear and can suppress notification pop-ups when Do Not Disturb is on.
-- **Play music during the countdown** is enabled by default in **Edit → Options → Alarms**. SnapTimer plays the bundled tracks in numeric order. Each countdown gets one looping track, and the playlist wraps after the last track. Pause holds the track at its current position, and Reset returns to the first track. An automatic restart with music waits for the WAV alarm before starting the next countdown. Without a message box to dismiss, that alarm plays once. When running from source, place any additional numbered MP3 or WAV files in `snaptimer/assets/music`.
+- Enable **Show elapsed time** in **⋯ → Options → General** to see a smaller clock to the right of the countdown. It counts from the first Start through pauses and automatic restarts. Stop/Reset freezes that total and the next Start begins at zero. The elapsed time turns red after 30 minutes; change the limit beside the option. The number beneath it counts how many times the countdown ran out and restarted automatically.
+- Enable **Restart the countdown after the alarm** in **⋯ → Options → General** to show the restart fraction beside the duration. Choose **None** to repeat the original duration, pick **1/2**, **1/3**, **1/4**, or **1/5**, or enter a decimal greater than 0 and at most 1. Press **Enter** or leave the field to apply it. Each shortened restart uses that fraction of the previous duration, rounded down to a whole second with a one-minute minimum. Reset returns to the starting duration.
+- Use **⋯ → Options** to select message, Windows notification, WAV, and program/file alarms. Use **Test** beside each alarm to try it immediately. Windows controls where notification icons appear and can suppress notification pop-ups when Do Not Disturb is on.
+- **Play music during the countdown** is enabled by default in **⋯ → Options → Alarms**. SnapTimer plays the bundled tracks in numeric order. Each countdown gets one looping track, and the playlist wraps after the last track. Pause holds the track at its current position, and Reset returns to the first track. An automatic restart with music waits for the WAV alarm before starting the next countdown. Without a message box to dismiss, that alarm plays once. When running from source, place any additional numbered MP3 or WAV files in `snaptimer/assets/music`.
 - Right-click the notification icon to see the time and controls. Click it to restore a window minimized to the notification area or to pause or resume a visible timer.
 - Moving the pointer out of the timer window switches to compact mode and keeps the clock at the size you set by resizing the window. Move the pointer back over the clock to restore the controls. Use **Ctrl+M** or right-click the time to switch modes manually.
-- Resize the window to change the clock text size. Set the font family, style, and colors in **Edit → Options → Appearance**.
+- Resize the window to change the clock text size. Set the font family, style, and colors in **⋯ → Options → Appearance**.
 
-Settings are saved automatically by default to **%LOCALAPPDATA%\SnapTimer\snaptimer.ini**. The first-run defaults keep the window on top, remember its position, show elapsed time, and restart the countdown after playing `alarm_03.wav`. The clock uses bold red Arial on a black background. For a portable setup, launch once with **--portable** from a writable folder. Subsequent launches use the INI beside the executable when it exists. You can also copy in an existing SnapTimer INI or use **--ini PATH** to give an instance its own settings. Relative alarm paths are first resolved beside the INI, then beside the executable or source launcher, and then against the bundled assets.
+Settings are saved automatically by default to **%LOCALAPPDATA%\SnapTimer\snaptimer.ini**. The first-run defaults keep the window on top, remember its position, show elapsed time, and restart the countdown after playing `alarm_03.wav`. The clock uses bold green Arial on a black background. For a portable setup, launch once with **--portable** from a writable folder. Subsequent launches use the INI beside the executable when it exists. You can also copy in an existing SnapTimer INI or use **--ini PATH** to give an instance its own settings. Relative alarm paths are first resolved beside the INI, then beside the executable or source launcher, and then against the bundled assets.
 
 ## Project structure
 
@@ -36,14 +37,15 @@ Settings are saved automatically by default to **%LOCALAPPDATA%\SnapTimer\snapti
 | --- | --- |
 | timer.py | Countdown and stopwatch state. Fractional time survives pause and resume, and expiration fires once. |
 | settings.py | Original INI keys, defaults, path resolution, and atomic writes. |
-| app.py, options.py | Main timer window, commands, and three-tab options dialog. |
-| windows.py, alerts.py | Native notification icon, window placement, WAV playback, and opening configured files. |
+| soundtrack.py | Ticking, one looping music track per interval, and whether an automatic restart waits for the alarm. |
+| app.py, options.py | Main timer window, commands, window placement, and three-tab options dialog. |
+| windows.py, alerts.py, music.py | Win32 calls for the notification icon and window geometry, WAV and MCI playback, and opening configured files. |
 
 The port fixes the original countdown’s off-by-one display, applies appearance changes without resetting an active timer, and restores the controls when exiting compact mode.
 
 ## Verify and build
 
-Run the behavioral and INI tests from a PowerShell prompt at the project root:
+Run the timer, settings, and sound sequencing tests from a PowerShell prompt at the project root. GitHub Actions runs them, and pyflakes, on every push and pull request.
 
     python -B -m unittest discover -s tests -v
 
@@ -72,9 +74,18 @@ Countdown recording credits and licenses are listed in `MUSIC-CREDITS.md` in the
 
 ## Changelog
 
+### 2026-12-08
+
+- Made the window as compact as possible on every monitor. The title bar, fonts, and window size now follow each monitor's display scale, the menu bar is replaced by a **⋯** command button, and the maximize button is disabled.
+
 ### 2026-12-07
 
+- Fixed resizing the window in compact mode being undone when the controls returned. The clock now keeps the size you set in either mode.
+- Changed the default clock color to green.
+- Added a red warning when the elapsed time passes a limit set in **Options → General**, 30 minutes by default.
+- Added a count of automatic restarts beneath the elapsed time.
 - Fixed the window content extending past the frame's right edge on a monitor with a different display scale. SnapTimer now declares per-monitor DPI awareness, so Windows no longer stretches the window.
+- Moved sound and alarm sequencing into its own tested module, kept the Windows layer independent of timer state, and added CI checks. Behavior is unchanged.
 
 ### 2026-11-26
 
